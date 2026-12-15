@@ -23,7 +23,10 @@ async function handleWorkerRequest(request: NextRequest) {
   }
 
   const cleanup = request.nextUrl.searchParams.get("cleanup") === "true";
-  const result = await runWhatsappFallbackWorkerCycle({ cleanupExpired: cleanup });
+  const result = await runWhatsappFallbackWorkerCycle({
+    cleanupExpired: cleanup,
+    cleanupOnly: cleanup,
+  });
   return NextResponse.json(result, { status: result.ok ? 200 : 500 });
 }
 

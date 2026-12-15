@@ -1,0 +1,61 @@
+name: WhatsApp Fallback Worker
+
+# ============================================================================
+# دور هذا الـ Workflow: مشغّل احتياطي (Backup) كل 5 دقائق فقط
+#
+# قيود وملاحظات تشغيلية مهمة:
+# 1. خطة Vercel Hobby تدعم Cron يومي فقط في vercel.json.
+# 2. جدولة GitHub Actions (schedule: "*/5 * * * *") تعمل فقط من الفرع الافتراضي
+#    (Default Branch مثل main)، ولا تعمل تلقائياً من فرع preview/security-release
+#    لمجرد وجود الملف محلياً.
+# 3. يمكن تشغيل workflow_dispatch يدوياً على أي فرع تم دفعه إلى GitHub.
+# 4. التشغيل كل 5 دقائق هو مسار احتياطي فقط ولا يحقق مهلة تحويل 60 ثانية؛
+#    لتحقيق الاستهداف كل 60 ثانية، شغّل المشغّل الخارجي:
+#      node scripts/whatsapp-fallback-scheduler.mjs --loop --interval-ms 60000
+#    على خادم/حاوية دائمة العمل أو استخدم مجدولاً خارجياً كل دقيقة.
+# ============================================================================
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      cleanup:
+        description: "Run cleanupOnly expired tracking/OTP maintenance without sending SMS"
+        required: false
+        default: "false"
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: whatsapp-fallback-worker
+  cancel-in-progress: false
+
+jobs:
+  trigger-worker:
+    runs-on: ubuntu-latest
+    if: vars.WHATSAPP_FALLBACK_WORKER_ENABLED == 'true'
+    timeout-minutes: 2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Trigger WhatsApp fallback worker
+        env:
+          WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          INPUT_CLEANUP: ${{ inputs.cleanup }}
+        run: |
+          if [ "$INPUT_CLEANUP" = "true" ]; then
+            node scripts/whatsapp-fallback-scheduler.mjs --once --cleanup
+          else
+            node scripts/whatsapp-fallback-scheduler.mjs --once
+          fi

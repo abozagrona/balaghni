@@ -51,6 +51,7 @@ export function verifyWorkerCronAuthorization(request: NextRequest): boolean {
 
 export interface WorkerCycleStats {
   ok: boolean;
+  cleanupOnly?: boolean;
   reconciledAbandoned: number;
   purgedTracking: number;
   purgedOtp: number;
@@ -160,15 +161,18 @@ export async function runWhatsappFallbackWorkerCycle(options?: {
   batchLimit?: number;
   timeBudgetMs?: number;
   cleanupExpired?: boolean;
+  cleanupOnly?: boolean;
   deps?: WorkerCycleDependencies;
 }): Promise<WorkerCycleStats> {
   const startedAt = Date.now();
   const nowMs = options?.nowMs ?? startedAt;
   const batchLimit = Math.min(Math.max(options?.batchLimit ?? DEFAULT_BATCH_LIMIT, 1), 50);
   const timeBudgetMs = options?.timeBudgetMs ?? WORKER_TIME_BUDGET_MS;
+  const cleanupOnly = Boolean(options?.cleanupOnly);
 
   const stats: WorkerCycleStats = {
     ok: true,
+    cleanupOnly,
     reconciledAbandoned: 0,
     purgedTracking: 0,
     purgedOtp: 0,
@@ -181,10 +185,10 @@ export async function runWhatsappFallbackWorkerCycle(options?: {
     budgetStopped: false,
   };
 
-  // 1. استعادة الحجوزات المنتهية (>120s) إلى abandoned_unknown وإبطال OTP المنتهية
+  // 1. استعادة الحجوزات المنتهية (>120s) إلى abandoned_unknown وإبطال/تنظيف السجلات المنتهية
   const reconciled = await reconcileStaleWhatsappClaims({
     nowMs,
-    cleanupExpired: Boolean(options?.cleanupExpired),
+    cleanupExpired: cleanupOnly || Boolean(options?.cleanupExpired),
   });
   if (!reconciled.ok) {
     return { ...stats, ok: false, error: reconciled.error || "reconcile_failed" };
@@ -192,6 +196,11 @@ export async function runWhatsappFallbackWorkerCycle(options?: {
   stats.reconciledAbandoned = reconciled.abandonedCount;
   stats.purgedTracking = reconciled.purgedTrackingCount;
   stats.purgedOtp = reconciled.purgedOtpCount;
+
+  // فصل وضع التنظيف فقط عن الحجز والإرسال: لا يتم استدعاء claimDueWhatsappFallbacks أو أي مزود SMS
+  if (cleanupOnly) {
+    return stats;
+  }
 
   // 2. الحجز الذري الدفعي للرسائل المستحقة (FOR UPDATE SKIP LOCKED)
   const claimedRes = await claimDueWhatsappFallbacks({
