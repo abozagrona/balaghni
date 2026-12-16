@@ -1,4 +1,5 @@
 import twilio from "twilio";
+import { checkTwilioOutboundAllowed } from "@/lib/twilio-preview-guard";
 
 const DEFAULT_WEBHOOK_URL = "https://www.balaghni.ly/api/webhooks/whatsapp-status";
 
@@ -528,6 +529,14 @@ export async function sendTwilioContentMessage(params: {
   contentVariables: Record<string, string>;
   statusCallback?: string;
 }): Promise<{ ok: boolean; sid?: string; error?: string }> {
+  const previewGuard = checkTwilioOutboundAllowed();
+  if (!previewGuard.allowed) {
+    return {
+      ok: false,
+      error: previewGuard.error,
+    };
+  }
+
   try {
     const client = getTwilioClient();
     const { whatsappFrom, messagingServiceSid } = getTwilioCredentials();

@@ -47,6 +47,50 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Validate approved Preview WORKER_BASE_URL
+        env:
+          WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}
+        run: |
+          node -e '
+            const APPROVED_PREVIEW_HOSTS = new Set([
+              "balaghni-git-preview-security-release-zagrona.vercel.app",
+            ]);
+            const raw = String(process.env.WORKER_BASE_URL || "").trim();
+            if (!raw) {
+              console.error("WORKER_BASE_URL validation failed: missing value.");
+              process.exit(1);
+            }
+            let u;
+            try {
+              u = new URL(raw);
+            } catch {
+              console.error("WORKER_BASE_URL validation failed: invalid URL.");
+              process.exit(1);
+            }
+            if (u.protocol !== "https:") {
+              console.error("WORKER_BASE_URL validation failed: HTTPS is required.");
+              process.exit(1);
+            }
+            const authority = (raw.split("://")[1] || "").split("/")[0];
+            if (u.username || u.password || authority.includes("@")) {
+              console.error("WORKER_BASE_URL validation failed: credentials are not allowed.");
+              process.exit(1);
+            }
+            if (u.port !== "" || /:[0-9]+$/.test(authority)) {
+              console.error("WORKER_BASE_URL validation failed: non-standard or explicit port is not allowed.");
+              process.exit(1);
+            }
+            if ((u.pathname !== "" && u.pathname !== "/") || u.search || u.hash) {
+              console.error("WORKER_BASE_URL validation failed: path, query, or hash is not allowed.");
+              process.exit(1);
+            }
+            if (!APPROVED_PREVIEW_HOSTS.has(u.hostname.toLowerCase())) {
+              console.error("WORKER_BASE_URL validation failed: host is not an approved Preview URL.");
+              process.exit(1);
+            }
+            console.log("WORKER_BASE_URL validation passed for approved Preview host.");
+          '
+
       - name: Trigger WhatsApp fallback worker
         env:
           WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}

@@ -1,5 +1,6 @@
 import net from "net";
 import { formatLibyaPhoneForOtp } from "@/lib/utils";
+import { checkTwilioOutboundAllowed } from "@/lib/twilio-preview-guard";
 import {
   OTP_VALIDITY_MS,
   OTP_MAX_ATTEMPTS,
@@ -323,6 +324,14 @@ export async function sendOtpViaWhatsapp(
   phone: string,
   otpCode: string
 ): Promise<{ ok: boolean; idMessage?: string; error?: string }> {
+  const previewGuard = checkTwilioOutboundAllowed();
+  if (!previewGuard.allowed) {
+    return {
+      ok: false,
+      error: previewGuard.error,
+    };
+  }
+
   const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
   const twilioFrom = (
@@ -652,6 +661,14 @@ export async function sendWhatsappAlertMessage(
 
   // 1. مزود Twilio الأساسي والمعتمد (افتراضي، ولا انتقال تلقائي إلى Meta)
   if (activeProvider === "twilio") {
+    const previewGuard = checkTwilioOutboundAllowed();
+    if (!previewGuard.allowed) {
+      return {
+        ok: false,
+        error: previewGuard.error,
+      };
+    }
+
     const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
     const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
     const twilioFrom = (
