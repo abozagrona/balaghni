@@ -44,12 +44,24 @@ const LIBYA_CITIES = [
   "أجدابيا",
 ];
 
+function getLibyaPhoneValidationError(digits: string): string | null {
+  if (!digits.trim()) {
+    return "يرجى إدخال رقم الهاتف الليبي.";
+  }
+  if (!formatFullLibyaE164(digits)) {
+    return "يرجى إدخال رقم هاتف ليبي صحيح مكون من 9 أرقام ويبدأ بـ 91 أو 92 أو 93 أو 94 أو 95.";
+  }
+  return null;
+}
+
 export default function OrderPage() {
   const [selectedTier, setSelectedTier] = React.useState("nabbihni");
   const [paymentMethod, setPaymentMethod] = React.useState<"cod" | "online">("cod");
   const [quantity, setQuantity] = React.useState(1);
   const [fullName, setFullName] = React.useState("");
   const [phoneDigits, setPhoneDigits] = React.useState("");
+  const [phoneTouched, setPhoneTouched] = React.useState(false);
+  const [phoneError, setPhoneError] = React.useState<string | null>(null);
   const [city, setCity] = React.useState("طرابلس");
   const [address, setAddress] = React.useState("");
 
@@ -74,15 +86,32 @@ export default function OrderPage() {
   const shippingCost = quantity >= 2 ? 0 : 15;
   const totalLyd = activeTierObj.price * quantity + shippingCost;
 
+  const handlePhoneChange = (digits: string) => {
+    setPhoneDigits(digits);
+    if (phoneTouched || phoneError) {
+      setPhoneError(getLibyaPhoneValidationError(digits));
+    }
+  };
+
+  const handlePhoneBlur = () => {
+    setPhoneTouched(true);
+    setPhoneError(getLibyaPhoneValidationError(phoneDigits));
+  };
+
   const handleOrderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setError(null);
+    setPhoneTouched(true);
+
+    const nextPhoneError = getLibyaPhoneValidationError(phoneDigits);
+    setPhoneError(nextPhoneError);
 
     const formattedPhone = formatFullLibyaE164(phoneDigits);
-    if (!formattedPhone) {
+    if (!formattedPhone || nextPhoneError) {
       setError(
-        "يرجى إدخال رقم هاتف ليبي صحيح مكون من 9 أرقام ويبدأ بـ 91 أو 92 أو 093 أو 094."
+        nextPhoneError ||
+          "يرجى إدخال رقم هاتف ليبي صحيح مكون من 9 أرقام ويبدأ بـ 91 أو 92 أو 93 أو 94 أو 95."
       );
       return;
     }
@@ -306,6 +335,7 @@ export default function OrderPage() {
           <div className="grid gap-8 lg:grid-cols-[1.15fr_0.85fr] items-start">
             {/* نموذج الطلب */}
             <form
+              noValidate
               onSubmit={handleOrderSubmit}
               className="space-y-6 rounded-3xl border border-border bg-card p-5 sm:p-8 shadow-card-soft"
             >
@@ -415,9 +445,21 @@ export default function OrderPage() {
                   <LibyaPhoneInput
                     id="order-libya-phone"
                     required
+                    error={Boolean(phoneError)}
+                    aria-describedby={phoneError ? "order-libya-phone-error" : undefined}
                     value={phoneDigits}
-                    onValueChange={setPhoneDigits}
+                    onValueChange={handlePhoneChange}
+                    onBlur={handlePhoneBlur}
                   />
+                  {phoneError && (
+                    <p
+                      id="order-libya-phone-error"
+                      role="alert"
+                      className="mt-1.5 text-xs font-semibold text-red-600"
+                    >
+                      {phoneError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">

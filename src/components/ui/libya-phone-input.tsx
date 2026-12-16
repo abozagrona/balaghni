@@ -11,6 +11,7 @@ export interface LibyaPhoneInputProps
   value: string;
   onValueChange: (digits: string) => void;
   containerClassName?: string;
+  error?: boolean;
 }
 
 /**
@@ -25,6 +26,7 @@ export function LibyaPhoneInput({
   className,
   containerClassName,
   disabled,
+  error = false,
   placeholder = "91 234 5678",
   ...props
 }: LibyaPhoneInputProps) {
@@ -45,7 +47,10 @@ export function LibyaPhoneInput({
     <div
       dir="ltr"
       className={cn(
-        "flex h-12 w-full items-center overflow-hidden rounded-2xl border border-input bg-card transition-shadow focus-within:border-primary focus-within:ring-2 focus-within:ring-ring",
+        "flex h-12 w-full items-center overflow-hidden rounded-2xl border bg-card transition-shadow focus-within:ring-2",
+        error
+          ? "border-red-500 focus-within:border-red-500 focus-within:ring-red-500/20"
+          : "border-input focus-within:border-primary focus-within:ring-ring",
         disabled && "opacity-60 pointer-events-none",
         containerClassName
       )}
@@ -63,6 +68,7 @@ export function LibyaPhoneInput({
         autoComplete="tel-national"
         dir="ltr"
         disabled={disabled}
+        aria-invalid={error ? "true" : undefined}
         value={value}
         onChange={handleChange}
         onPaste={handlePaste}
