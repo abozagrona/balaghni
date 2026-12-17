@@ -552,13 +552,34 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. إدارة دورة حياة الملصقات (تعديل المركبة، تبديل الحالة، ضبط المصنع، إعادة تعيين أمان المالك)
+    // إذا اختار المشرف تحويل الباقة إلى هدية في update_vehicle، يجب التحقق من صلاحية issue_gifts
+    if (action === "update_vehicle" && body.planType === "gift") {
+      const giftPerm = await verifyAdminActionPermission(
+        candidateToken,
+        "issue_gifts"
+      );
+      if (!giftPerm.authorized) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              giftPerm.error ||
+              "إصدار الهدايا المجانية مقتصر على المالك أو المشرف المخوّل بصلاحية (issue_gifts).",
+          },
+          { status: 403 }
+        );
+      }
+    }
+
+    // 2. إدارة دورة حياة الملصقات (تعديل المركبة، تبديل الحالة، ضبط المصنع، إعادة تعيين أمان المالك، تفعيل/تحويل الاشتراك)
     if (
       action === "update_vehicle" ||
       action === "set_status" ||
       action === "factory_reset" ||
       action === "reset_owner_security" ||
       action === "extend_subscription" ||
+      action === "activate_subscription" ||
+      action === "switch_to_yearly" ||
       action === "delete_tag"
     ) {
       const res = await adminManageTagLifecycle({
@@ -573,6 +594,8 @@ export async function POST(req: NextRequest) {
         ownerPhone: body.ownerPhone,
         alertChannel: body.alertChannel as AlertChannel | undefined,
         planType:
+          body.planType === "monthly" ||
+          body.planType === "yearly" ||
           body.planType === "basic" ||
           body.planType === "nabbihni" ||
           body.planType === "gift"
@@ -585,11 +608,14 @@ export async function POST(req: NextRequest) {
             : Number(body.extendDays || 0) || undefined,
       });
       const overview = await getExecutiveAdminOverview();
-      return NextResponse.json({
-        ...res,
-        tags: overview.tags,
-        auditLogs: overview.auditLogs,
-      });
+      return NextResponse.json(
+        {
+          ...res,
+          tags: overview.tags,
+          auditLogs: overview.auditLogs,
+        },
+        { status: res.ok ? 200 : 400 }
+      );
     }
 
     // 3. استيراد دفعات المطبعة (CSV / JSON) أو إدخال ملصق مطبوع مفرد

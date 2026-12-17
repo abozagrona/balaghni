@@ -1,4 +1,11 @@
-export type PackageType = "basic" | "nabbihni" | "elite";
+import {
+  getSubscriptionDurationDays,
+  getSubscriptionPriceLyd,
+  normalizeSubscriptionPlan,
+  SUBSCRIPTION_PLANS,
+} from "@/lib/subscription-rules";
+
+export type PackageType = "monthly" | "yearly" | "basic" | "nabbihni" | "elite";
 
 export interface PackageFeatures {
   whatsapp: boolean;
@@ -11,6 +18,7 @@ export interface PackageFeatures {
 export interface PackageDefinition {
   id: PackageType;
   name: string;
+  nameAr?: string;
   badge?: string;
   priceLyd: number | null;
   oldPriceLyd?: number | null;
@@ -41,15 +49,58 @@ export const NABBIHNI_FEATURES: PackageFeatures = {
 };
 
 export const PACKAGES: Record<PackageType, PackageDefinition> = {
+  monthly: {
+    id: "monthly",
+    nameAr: SUBSCRIPTION_PLANS.monthly.nameAr,
+    name: SUBSCRIPTION_PLANS.monthly.nameAr,
+    badge: "اشتراك شهري",
+    priceLyd: SUBSCRIPTION_PLANS.monthly.priceLyd,
+    oldPriceLyd: null,
+    period: SUBSCRIPTION_PLANS.monthly.periodLabelAr,
+    description:
+      "اشتراك شهري مرن لمدة 30 يوماً — تجديد يدوي بدون تجديد تلقائي.",
+    ctaLabel: "اطلب الاشتراك الشهري",
+    featured: false,
+    featuresList: [
+      "ملصق «بَلِّغْنِي» الأصلي المقاوم للشمس والماء",
+      "استلام التنبيهات عبر SMS + واتساب",
+      "إخفاء تام لرقم هاتفك عن الماسحين",
+      "خدمة «نَبِّهْنِي» وبوابة طوارئ العائلة",
+      "تجديد يدوي مرن (30 يوماً) بدون تجديد تلقائي",
+    ],
+    permissions: NABBIHNI_FEATURES,
+  },
+  yearly: {
+    id: "yearly",
+    nameAr: SUBSCRIPTION_PLANS.yearly.nameAr,
+    name: SUBSCRIPTION_PLANS.yearly.nameAr,
+    badge: "الأوفر سنوياً",
+    priceLyd: SUBSCRIPTION_PLANS.yearly.priceLyd,
+    oldPriceLyd: null,
+    period: SUBSCRIPTION_PLANS.yearly.periodLabelAr,
+    description:
+      "تغطية كاملة لمدة 365 يوماً بسعر 99 د.ل — تجديد يدوي بدون تجديد تلقائي.",
+    ctaLabel: "اطلب الاشتراك السنوي",
+    featured: true,
+    featuresList: [
+      "ملصق «بَلِّغْنِي» الأصلي المقاوم للشمس والماء",
+      "استلام التنبيهات عبر SMS + واتساب",
+      "خدمة «نَبِّهْنِي» الذكية لتذكير مواعيد المركبة",
+      "إرفاق صور توضيحية مع البلاغ",
+      "بوابة طوارئ لإبلاغ 3 من أفراد عائلتك عند الحوادث",
+      "حماية كاملة لمدة 365 يوماً",
+    ],
+    permissions: NABBIHNI_FEATURES,
+  },
   basic: {
     id: "basic",
-    name: "الباقة الأساسية",
-    priceLyd: 50,
-    oldPriceLyd: 75,
-    period: "سنوياً",
+    name: SUBSCRIPTION_PLANS.monthly.nameAr,
+    priceLyd: SUBSCRIPTION_PLANS.monthly.priceLyd,
+    oldPriceLyd: null,
+    period: SUBSCRIPTION_PLANS.monthly.periodLabelAr,
     description:
       "مثالية للاستخدام اليومي داخل المدينة مع حماية كاملة لخصوصية رقمك.",
-    ctaLabel: "اطلب الباقة الأساسية",
+    ctaLabel: "اطلب الاشتراك الشهري",
     featured: false,
     featuresList: [
       "ملصق «بَلِّغْنِي» الأصلي المقاوم للشمس والماء",
@@ -61,20 +112,20 @@ export const PACKAGES: Record<PackageType, PackageDefinition> = {
   },
   nabbihni: {
     id: "nabbihni",
-    name: "باقة نَبِّهْنِي",
+    name: SUBSCRIPTION_PLANS.yearly.nameAr,
     badge: "الأكثر طلباً في ليبيا",
-    priceLyd: 100,
-    oldPriceLyd: 150,
-    period: "سنوياً",
+    priceLyd: SUBSCRIPTION_PLANS.yearly.priceLyd,
+    oldPriceLyd: null,
+    period: SUBSCRIPTION_PLANS.yearly.periodLabelAr,
     description:
       "تغطية مزدوجة تضمن وصول التنبيه حتى بدون إنترنت، مع تذكير بمواعيد سيارتك وأمان لعائلتك.",
-    ctaLabel: "اطلب باقة نَبِّهْنِي",
+    ctaLabel: "اطلب الاشتراك السنوي",
     featured: true,
     featuresList: [
       "استلام التنبيهات عبر SMS + واتساب",
       "خدمة «نَبِّهْنِي» الذكية: تذكير تلقائي بمواعيد التأمين، رخصة القيادة، الفحص الفني، وتغيير الزيت",
       "إرفاق صور توضيحية مع البلاغ",
-      "حماية ذكية ضد الإزعاج والرسائل غير اللائقة",
+      "حماية ذكية ضد الإزعاج والرسائل غير اللاقة",
       "بوابة طوارئ لإبلاغ 3 من أفراد عائلتك عند الحوادث",
       "أولوية قصوى في توصيل الإشعارات الفورية",
     ],
@@ -111,7 +162,7 @@ export const CORPORATE_FEATURE_OPTIONS = [
   { id: "central_reports", label: "تقارير دورية وإدارة مركزية" },
 ] as const;
 
-export type PlanType = "basic" | "nabbihni" | "gift";
+export type PlanType = "monthly" | "yearly" | "gift" | "basic" | "nabbihni";
 
 export function resolvePlanType(params: {
   planType?: string | null;
@@ -123,6 +174,12 @@ export function resolvePlanType(params: {
   const rawPlan = String(params.planType || "").trim().toLowerCase();
   if (rawPlan === "gift" || rawPlan === "gift_promo" || rawPlan === "free_month") {
     return "gift";
+  }
+  if (rawPlan === "monthly" || rawPlan === "month" || rawPlan === "30d") {
+    return "monthly";
+  }
+  if (rawPlan === "yearly" || rawPlan === "year" || rawPlan === "annual" || rawPlan === "365d") {
+    return "yearly";
   }
   if (rawPlan === "basic" || rawPlan === "standard") {
     return "basic";
@@ -140,6 +197,12 @@ export function resolvePlanType(params: {
   if (rawPkg === "gift" || rawPkg === "gift_promo") {
     return "gift";
   }
+  if (rawPkg === "monthly" || rawPkg === "month" || rawPkg === "30d") {
+    return "monthly";
+  }
+  if (rawPkg === "yearly" || rawPkg === "year" || rawPkg === "annual" || rawPkg === "365d") {
+    return "yearly";
+  }
   if (rawPkg === "basic" || rawPkg === "standard") {
     return "basic";
   }
@@ -155,10 +218,10 @@ export function resolvePlanType(params: {
     return "gift";
   }
   if (ch === "BOTH") {
-    return "nabbihni";
+    return "yearly";
   }
 
-  return params.defaultPlan || "basic";
+  return params.defaultPlan || "yearly";
 }
 
 export function getPlanDisplayInfo(planType: PlanType): {
@@ -170,17 +233,33 @@ export function getPlanDisplayInfo(planType: PlanType): {
   if (planType === "gift") {
     return {
       planType: "gift",
-      badgeText: "🎁 باقة هدية - شهر مجاني",
-      dashboardTitle: "لوحة تحكم مركبتي — باقة هدية - شهر مجاني",
-      packageName: "باقة هدية - شهر مجاني",
+      badgeText: "🎁 باقة هدية - شهر مجاني (30 يوماً)",
+      dashboardTitle: "لوحة تحكم مركبتي — باقة هدية (شهر مجاني)",
+      packageName: "باقة هدية - شهر مجاني (30 يوماً)",
+    };
+  }
+  if (planType === "monthly") {
+    return {
+      planType: "monthly",
+      badgeText: "📅 الاشتراك الشهري (10 د.ل / 30 يوماً)",
+      dashboardTitle: "لوحة تحكم مركبتي — الاشتراك الشهري",
+      packageName: "الاشتراك الشهري (10 د.ل / 30 يوماً)",
+    };
+  }
+  if (planType === "yearly") {
+    return {
+      planType: "yearly",
+      badgeText: "✨ الاشتراك السنوي (99 د.ل / 365 يوماً)",
+      dashboardTitle: "لوحة تحكم مركبتي وخدمة «نَبِّهْنِي» — الاشتراك السنوي",
+      packageName: "الاشتراك السنوي (99 د.ل / 365 يوماً)",
     };
   }
   if (planType === "nabbihni") {
     return {
       planType: "nabbihni",
-      badgeText: "✨ باقة نَبِّهْنِي",
+      badgeText: "✨ الاشتراك السنوي — باقة نَبِّهْنِي (99 د.ل)",
       dashboardTitle: "لوحة تحكم مركبتي وخدمة «نَبِّهْنِي»",
-      packageName: "باقة نَبِّهْنِي",
+      packageName: "الاشتراك السنوي (99 د.ل / 365 يوماً)",
     };
   }
   return {
@@ -193,12 +272,14 @@ export function getPlanDisplayInfo(planType: PlanType): {
 
 export function normalizePackageType(raw?: string | null): PackageType {
   const val = String(raw || "").trim().toLowerCase();
+  if (val === "monthly" || val === "month" || val === "30d") return "monthly";
+  if (val === "yearly" || val === "year" || val === "annual" || val === "365d") return "yearly";
   if (val === "basic" || val === "standard") return "basic";
   if (val === "elite" || val === "corporate") return "elite";
   if (val === "nabbihni" || val === "premium" || val === "gift" || val === "gift_promo") {
     return "nabbihni";
   }
-  return "basic";
+  return "yearly";
 }
 
 export function getPackageConfig(raw?: string | null): PackageDefinition {
@@ -209,7 +290,15 @@ export function getDefaultFeaturesForPackage(
   raw?: string | null
 ): PackageFeatures {
   const val = String(raw || "").trim().toLowerCase();
-  if (val === "gift" || val === "gift_promo" || val === "nabbihni" || val === "elite" || val === "corporate") {
+  if (
+    val === "monthly" ||
+    val === "yearly" ||
+    val === "gift" ||
+    val === "gift_promo" ||
+    val === "nabbihni" ||
+    val === "elite" ||
+    val === "corporate"
+  ) {
     return { ...NABBIHNI_FEATURES };
   }
   const pkg = normalizePackageType(raw);
@@ -218,12 +307,13 @@ export function getDefaultFeaturesForPackage(
 }
 
 export function getPackagePriceLyd(raw?: string | null): number {
-  const val = String(raw || "").trim().toLowerCase();
-  if (val === "gift" || val === "gift_promo") return 0;
-  const pkg = normalizePackageType(raw);
-  if (pkg === "basic") return 50;
-  if (pkg === "nabbihni") return 100;
-  return 100;
+  const planId = normalizeSubscriptionPlan(raw);
+  return getSubscriptionPriceLyd(planId);
+}
+
+export function getPackageDurationDays(raw?: string | null): number {
+  const planId = normalizeSubscriptionPlan(raw);
+  return getSubscriptionDurationDays(planId);
 }
 
 export function computeCountdownDays(

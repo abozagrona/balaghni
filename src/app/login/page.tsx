@@ -12,8 +12,8 @@ import {
   AlertCircle,
   QrCode,
   Send,
-  Sparkles,
   Clock,
+  KeyRound,
 } from "lucide-react";
 import { BalaghniLogo } from "@/components/brand/balaghni-logo";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,8 @@ export default function OwnerLoginPage() {
   const router = useRouter();
 
   const [phoneDigits, setPhoneDigits] = React.useState("");
+  const [loginMode, setLoginMode] = React.useState<"pin" | "otp">("pin");
+  const [pinInput, setPinInput] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [passkeyLoading, setPasskeyLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -56,7 +58,58 @@ export default function OwnerLoginPage() {
     }
   }, []);
 
-  // 1. إرسال رمز الدخول السريع (Passwordless OTP Login)
+  // 1. تسجيل الدخول برقم الهاتف + رمز الدخول (PIN) أو رمز OTP السريع
+  const handlePinLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (loading || passkeyLoading) return;
+    setError(null);
+
+    const fullPhone = formatFullLibyaE164(phoneDigits);
+    if (!fullPhone) {
+      setError("يرجى إدخال رقم هاتف ليبي صحيح (+218) يبدأ بـ 091, 092, 093, 094, 095.");
+      return;
+    }
+    if (!pinInput.trim()) {
+      setError("يرجى إدخال رمز الدخول (PIN).");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          ownerPhone: fullPhone,
+          pin: pinInput.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.tag) {
+        setError(data.error || "رقم الهاتف أو رمز الدخول (PIN) غير صحيح.");
+        setLoading(false);
+        return;
+      }
+
+      saveOwnerSession({
+        tagCode: data.tag.tagCode,
+        vehicleInfo:
+          data.tag.vehicleInfo ||
+          `${data.tag.vehicleBrand || ""} ${data.tag.vehicleModel || ""}`.trim(),
+        city: data.tag.city || "طرابلس",
+        ownerPhone: data.tag.ownerPhone || fullPhone,
+        activatedAt: data.tag.activatedAt,
+      });
+
+      router.push(`/dashboard?tag=${encodeURIComponent(data.tag.tagCode)}`);
+    } catch {
+      setError("حدث خطأ أثناء الاتصال بالخادم، يرجى المحاولة لاحقاً.");
+      setLoading(false);
+    }
+  };
+
+  // 2. إرسال رمز الدخول السريع (OTP Login)
   const handleSendOtpLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading || passkeyLoading) return;
@@ -324,17 +377,48 @@ export default function OwnerLoginPage() {
           <div className="text-center">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/15 px-3.5 py-1 text-xs font-bold text-primary">
               <ShieldCheck className="h-4 w-4" />
-              دخول سريع وآمن بدون كلمات مرور • OTP
+              دخول آمن برمز الدخول (PIN) أو التحقق السريع
             </span>
             <h1 className="mt-3 text-2xl font-black tracking-tight text-white sm:text-3xl">
               تسجيل دخول المالك
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-white/65 sm:text-sm">
-              أدخل رقم هاتفك المسجل لتلقي رمز التحقق السريع عبر واتساب أو رسالة SMS
+              سجّل الدخول برقم هاتفك المسجل ورمز الدخول (PIN) الوحيد الخاص بحسابك
             </p>
           </div>
 
-          <div className="mt-6 space-y-5">
+          <div className="mt-5 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-[#0B0D13] p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode("pin");
+                setError(null);
+              }}
+              className={`rounded-xl py-2 text-xs font-bold transition ${
+                loginMode === "pin"
+                  ? "bg-primary text-white"
+                  : "text-white/60 hover:text-white"
+              }`}
+            >
+              الدخول برمز PIN
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode("otp");
+                setError(null);
+              }}
+              className={`rounded-xl py-2 text-xs font-bold transition ${
+                loginMode === "otp"
+                  ? "bg-primary text-white"
+                  : "text-white/60 hover:text-white"
+              }`}
+            >
+              الدخول عبر OTP
+            </button>
+          </div>
+
+          <div className="mt-5 space-y-5">
             {/* تنبيه انتهاء الجلسة التلقائي للأمان */}
             {sessionExpiredNotice && (
               <div className="flex items-start gap-2.5 rounded-2xl border-2 border-amber-500/40 bg-amber-500/15 p-3.5 text-xs font-bold text-amber-200">
@@ -345,8 +429,11 @@ export default function OwnerLoginPage() {
               </div>
             )}
 
-            {/* نموذج تسجيل الدخول برقم الهاتف ورمز OTP السريع */}
-            <form onSubmit={handleSendOtpLogin} className="space-y-4">
+            {/* نموذج تسجيل الدخول برقم الهاتف ورمز PIN أو OTP */}
+            <form
+              onSubmit={loginMode === "pin" ? handlePinLogin : handleSendOtpLogin}
+              className="space-y-4"
+            >
               {/* حقل إدخال رقم الهاتف الليبي المسجل */}
               <div>
                 <label
@@ -383,6 +470,33 @@ export default function OwnerLoginPage() {
                 </p>
               </div>
 
+              {loginMode === "pin" && (
+                <div>
+                  <label
+                    htmlFor="login-pin"
+                    className="mb-2 block text-xs font-bold text-white/85 sm:text-sm"
+                  >
+                    رمز الدخول (PIN)
+                  </label>
+                  <input
+                    id="login-pin"
+                    type="password"
+                    dir="ltr"
+                    disabled={loading || passkeyLoading}
+                    value={pinInput}
+                    onChange={(e) => {
+                      setPinInput(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="••••••"
+                    className="h-12 w-full rounded-2xl border border-white/15 bg-[#0B0D13] px-4 font-mono text-base font-bold tracking-widest text-white placeholder:text-white/30 focus:border-primary focus:outline-none"
+                  />
+                  <p className="mt-1.5 text-[11px] text-white/55">
+                    رمز دخول واحد لكل مستخدم ويُطلب عند تسجيل الدخول فقط. نسيت رمز الدخول؟ تواصل مع مالك المنصة لإعادة تعيينه.
+                  </p>
+                </div>
+              )}
+
               {/* رسائل الخطأ */}
               {error && (
                 <div className="flex items-start gap-2.5 rounded-2xl border-2 border-[#E51926] bg-[#E51926]/20 p-3.5 text-xs font-bold text-[#FF6B72]">
@@ -391,17 +505,27 @@ export default function OwnerLoginPage() {
                 </div>
               )}
 
-              {/* الزر الرئيسي: إرسال رمز الدخول السريع */}
+              {/* الزر الرئيسي */}
               <Button
                 type="submit"
                 size="xl"
-                disabled={loading || passkeyLoading || !phoneDigits}
+                disabled={
+                  loading ||
+                  passkeyLoading ||
+                  !phoneDigits ||
+                  (loginMode === "pin" && !pinInput.trim())
+                }
                 className="w-full rounded-2xl font-black shadow-primary-glow"
               >
                 {loading ? (
                   <>
                     <LoaderCircle className="h-5 w-5 animate-spin" />
-                    <span>جاري التحقق من الرقم...</span>
+                    <span>جاري التحقق...</span>
+                  </>
+                ) : loginMode === "pin" ? (
+                  <>
+                    <KeyRound className="h-5 w-5" />
+                    <span>تسجيل الدخول برمز PIN</span>
                   </>
                 ) : (
                   <>

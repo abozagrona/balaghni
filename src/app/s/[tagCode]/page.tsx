@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import { BalaghniLogo } from "@/components/brand/balaghni-logo";
 import { ScanForm } from "@/components/scan/scan-form";
-import { TagActivationForm } from "@/components/scan/tag-activation-form";
 import { StickerActivationClient } from "@/components/scan/sticker-activation-client";
 import { Button } from "@/components/ui/button";
 import { getVehicleTagByCode } from "@/lib/supabase/client";

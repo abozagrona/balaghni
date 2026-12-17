@@ -7,12 +7,17 @@ import {
   sendWhatsappAlertMessage,
   TWILIO_CONTENT_SIDS,
 } from "@/lib/otp-service";
+import {
+  processSubscriptionExpiryNotifications,
+  type SubscriptionExpiryCandidateInput,
+} from "@/lib/subscription-expiry-notifications";
+import { inferSubscriptionBillingCycle } from "@/lib/subscription-rules";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
+export const maxDuration = 60;
 
 const NABEHNI_STAGE_DAYS = new Set([30, 14, 3, 0]);
-const SUBSCRIPTION_STAGE_DAYS = new Set([30, 14, 3, 0, -7]);
 
 function computeDaysUntil(expiryDate: string): number | null {
   const target = new Date(expiryDate);
@@ -66,59 +71,30 @@ function getNabehniPhaseLabel(
   }
 }
 
-function getSubscriptionStageVars(
-  daysRemaining: number,
-  slashExpiryDate: string
-): { statusLabel: string; expiryDetail: string } | null {
-  switch (daysRemaining) {
-    case 30:
-      return {
-        statusLabel: "حيتم خلال شهر",
-        expiryDetail: `تاريخ الانتهاء ${slashExpiryDate}`,
-      };
-    case 14:
-      return {
-        statusLabel: "حيتم خلال أسبوعين",
-        expiryDetail: `تاريخ الانتهاء ${slashExpiryDate}`,
-      };
-    case 5:
-      return {
-        statusLabel: "حيتم خلال 5 أيام",
-        expiryDetail: `تاريخ الانتهاء ${slashExpiryDate}`,
-      };
-    case 3:
-      return {
-        statusLabel: "حيتم خلال 3 أيام",
-        expiryDetail: `تاريخ الانتهاء ${slashExpiryDate}`,
-      };
-    case 0:
-      return {
-        statusLabel: "حيتم اليوم",
-        expiryDetail: `تاريخ الانتهاء ${slashExpiryDate}`,
-      };
-    case -7:
-      return {
-        statusLabel: "توقّف حالياً",
-        expiryDetail: "تمّ من أسبوع فات",
-      };
-    default:
-      return null;
-  }
-}
-
 function resolveSubscriptionExpiryIso(
   tag: Record<string, unknown>
 ): string | null {
   const explicitExpiry = String(tag.subscription_expires_at || "").trim();
   if (explicitExpiry) return explicitExpiry;
 
-  const activatedAt = String(tag.activated_at || "").trim();
+  const activatedAt = String(
+    tag.subscription_starts_at || tag.activated_at || ""
+  ).trim();
   if (!activatedAt) return null;
   const activatedDate = new Date(activatedAt);
   if (Number.isNaN(activatedDate.getTime())) return null;
 
+  const cycle = inferSubscriptionBillingCycle({
+    planType: tag.plan_type ? String(tag.plan_type) : null,
+    packageType: tag.package_type ? String(tag.package_type) : null,
+    activationSource: tag.activation_source
+      ? String(tag.activation_source)
+      : null,
+    startsAt: activatedAt,
+    expiresAt: null,
+  });
   const expiryDate = new Date(activatedDate.getTime());
-  expiryDate.setUTCFullYear(expiryDate.getUTCFullYear() + 1);
+  expiryDate.setUTCDate(expiryDate.getUTCDate() + (cycle === "monthly" ? 30 : 365));
   return expiryDate.toISOString().slice(0, 10);
 }
 
@@ -176,7 +152,10 @@ async function sendWhatsappWithSmsFallback(
   };
 }
 
-async function handleRemindersCron(request: NextRequest) {
+async function handleRemindersCron(
+  request: NextRequest,
+  allowAdminSession: boolean
+) {
   const cronSecret = process.env.CRON_SECRET?.trim();
   const auth = request.headers.get("authorization") || "";
   const bearer = auth.toLowerCase().startsWith("bearer ")
@@ -191,8 +170,8 @@ async function handleRemindersCron(request: NextRequest) {
       isAuthorized = true;
     }
   }
-  if (!isAuthorized) {
-    // السماح أيضاً لمدير النظام الرئيسي (SUPER_ADMIN) بتشغيل الفحص يدوياً من لوحة الإدارة عبر جلسته الموقّعة
+  if (!isAuthorized && allowAdminSession) {
+    // السماح لمدير النظام الرئيسي (SUPER_ADMIN) بتشغيل الفحص يدوياً عبر POST فقط (لحماية GET من CSRF)
     const { verifyAdminActionPermission } = await import("@/lib/supabase/client");
     const adminCookie = request.cookies.get("balaghni_admin_session")?.value || "";
     const token = bearer || adminCookie;
@@ -206,20 +185,29 @@ async function handleRemindersCron(request: NextRequest) {
 
   if (!isAuthorized) {
     return NextResponse.json(
-      { ok: false, error: "Unauthorized: CRON_SECRET or Super Admin session required." },
+      { ok: false, error: "Unauthorized: CRON_SECRET or Super Admin POST session required." },
       { status: 401 }
     );
   }
 
   const forceAll = request.nextUrl.searchParams.get("force") === "true";
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const nowDate = new Date();
+  const todayIso = nowDate.toISOString().slice(0, 10);
 
   try {
-    const [{ data: docs, error: docsError }, { data: tags, error: tagsError }] =
-      await Promise.all([
-        supabaseAdmin.from("vehicle_documents").select("*"),
-        supabaseAdmin.from("tags").select("*").eq("status", "ACTIVE"),
-      ]);
+    const [
+      { data: docs, error: docsError },
+      { data: tags, error: tagsError },
+      { data: stickers },
+    ] = await Promise.all([
+      supabaseAdmin.from("vehicle_documents").select("*"),
+      supabaseAdmin
+        .from("tags")
+        .select("*")
+        .neq("status", "REVOKED")
+        .not("owner_phone", "is", null),
+      supabaseAdmin.from("stickers").select("*"),
+    ]);
 
     if (docsError) {
       return NextResponse.json(
@@ -250,28 +238,114 @@ async function handleRemindersCron(request: NextRequest) {
     const tagByCode = new Map<string, TagTarget>();
     const tagById = new Map<string, TagTarget>();
 
+    const stickerByCode = new Map<string, Record<string, unknown>>();
+    for (const s of stickers || []) {
+      const sRow = s as Record<string, unknown>;
+      const sCode = String(sRow.code || "").toUpperCase().trim();
+      if (sCode) stickerByCode.set(sCode, sRow);
+    }
+
+    const toSubscriptionCandidate = (
+      rawTag: Record<string, unknown>
+    ): SubscriptionExpiryCandidateInput | null => {
+      const code = String(rawTag.tag_code || "").toUpperCase().trim();
+      const phone = String(rawTag.owner_phone || "").trim();
+      if (!code || !phone || phone === "-") return null;
+      const sRow = stickerByCode.get(code);
+      return {
+        tagCode: code,
+        ownerPhone: phone,
+        status: rawTag.status ? String(rawTag.status) : null,
+        subscriptionStatus:
+          rawTag.subscription_status
+            ? String(rawTag.subscription_status)
+            : sRow?.status
+            ? String(sRow.status)
+            : null,
+        planType:
+          (sRow?.plan_type ? String(sRow.plan_type) : null) ||
+          (rawTag.plan_type ? String(rawTag.plan_type) : null),
+        packageType:
+          (sRow?.package_type ? String(sRow.package_type) : null) ||
+          (rawTag.package_type ? String(rawTag.package_type) : null),
+        activationSource:
+          (sRow?.activation_source ? String(sRow.activation_source) : null) ||
+          (rawTag.activation_source ? String(rawTag.activation_source) : null),
+        activatedAt: rawTag.activated_at ? String(rawTag.activated_at) : null,
+        subscriptionStartsAt:
+          (sRow?.subscription_starts_at
+            ? String(sRow.subscription_starts_at)
+            : null) ||
+          (rawTag.subscription_starts_at
+            ? String(rawTag.subscription_starts_at)
+            : null),
+        subscriptionExpiresAt:
+          (sRow?.subscription_expires_at
+            ? String(sRow.subscription_expires_at)
+            : null) ||
+          (rawTag.subscription_expires_at
+            ? String(rawTag.subscription_expires_at)
+            : null),
+        lastSubReminderStage: rawTag.last_sub_reminder_stage
+          ? String(rawTag.last_sub_reminder_stage)
+          : null,
+        lastSubReminderSentAt: rawTag.last_sub_reminder_sent_at
+          ? String(rawTag.last_sub_reminder_sent_at)
+          : null,
+      };
+    };
+
+    const subCandidates: SubscriptionExpiryCandidateInput[] = [];
+
     for (const t of tags || []) {
       const row = t as Record<string, unknown>;
-      const code = String(row.tag_code || "").toUpperCase().trim();
-      const id = String(row.id || "").trim();
-      const phone = String(row.owner_phone || "").trim();
-      if (!code || !phone) continue;
+      const sRow = stickerByCode.get(
+        String(row.tag_code || "").toUpperCase().trim()
+      );
+      const mergedRow: Record<string, unknown> = {
+        ...row,
+        ...(sRow?.plan_type ? { plan_type: sRow.plan_type } : {}),
+        ...(sRow?.package_type ? { package_type: sRow.package_type } : {}),
+        ...(sRow?.activation_source
+          ? { activation_source: sRow.activation_source }
+          : {}),
+        ...(sRow?.subscription_starts_at
+          ? { subscription_starts_at: sRow.subscription_starts_at }
+          : {}),
+        ...(sRow?.subscription_expires_at
+          ? { subscription_expires_at: sRow.subscription_expires_at }
+          : {}),
+      };
+      const code = String(mergedRow.tag_code || "").toUpperCase().trim();
+      const id = String(mergedRow.id || "").trim();
+      const phone = String(mergedRow.owner_phone || "").trim();
+      if (!code || !phone || phone === "-") continue;
 
-      const subExpiryIso = resolveSubscriptionExpiryIso(row);
+      const subCandidate = toSubscriptionCandidate(mergedRow);
+      if (subCandidate) {
+        subCandidates.push(subCandidate);
+      }
+
+      if (String(mergedRow.status || "").toUpperCase() !== "ACTIVE") {
+        continue;
+      }
+
+      const subExpiryIso = resolveSubscriptionExpiryIso(mergedRow);
       const subDaysRemaining = subExpiryIso
         ? computeDaysUntil(subExpiryIso)
         : null;
       const subscriptionActive = isSubscriptionActiveForTag(
-        row,
+        mergedRow,
         subDaysRemaining
       );
 
-      const rawFeatures = (row.features || {}) as Record<string, unknown>;
+      const rawFeatures = (mergedRow.features || {}) as Record<string, unknown>;
       const nabbihniEnabled =
         typeof rawFeatures.nabbihni_reminders === "boolean"
           ? rawFeatures.nabbihni_reminders
-          : String(row.package_type || "").toLowerCase() !== "basic";
-      const isGiftPromo = String(row.activation_source || "") === "gift_promo";
+          : String(mergedRow.package_type || "").toLowerCase() !== "basic";
+      const isGiftPromo =
+        String(mergedRow.activation_source || "") === "gift_promo";
 
       const target: TagTarget & {
         nabbihniEnabled: boolean;
@@ -280,13 +354,13 @@ async function handleRemindersCron(request: NextRequest) {
         tagId: id,
         tagCode: code,
         ownerPhone: phone,
-        vehicleOrTag: String(row.vehicle_make_model || code).trim(),
+        vehicleOrTag: String(mergedRow.vehicle_make_model || code).trim(),
         subExpiryIso,
         subDaysRemaining,
         subscriptionActive,
         nabbihniEnabled,
         isGiftPromo,
-        raw: row,
+        raw: mergedRow,
       };
       tagByCode.set(code, target);
       if (id) tagById.set(id, target);
@@ -307,79 +381,84 @@ async function handleRemindersCron(request: NextRequest) {
 
     let suspendedDocumentsCount = 0;
 
-    // 1. إشعارات تجديد اشتراك ملصق بَلِّغْنِي (5 مراحل للاشتراك السنوي + 5 و 0 أيام للهدايا الترويجية)
-    for (const target of tagByCode.values()) {
-      if (!target.subExpiryIso || target.subDaysRemaining === null) continue;
-      const isGiftMilestone =
-        target.isGiftPromo &&
-        (target.subDaysRemaining === 5 || target.subDaysRemaining === 0);
-      if (
-        !SUBSCRIPTION_STAGE_DAYS.has(target.subDaysRemaining) &&
-        !isGiftMilestone
-      ) {
-        continue;
-      }
-
-      const stageKey = `sub_day_${target.subDaysRemaining}`;
-      const lastSubStage = String(
-        target.raw.last_sub_reminder_stage || ""
-      ).trim();
-      const lastSubSentDate = String(
-        target.raw.last_sub_reminder_sent_at || ""
-      )
-        .trim()
-        .slice(0, 10);
-
-      if (
-        !forceAll &&
-        (lastSubStage === stageKey || lastSubSentDate === todayIso)
-      ) {
-        continue;
-      }
-
-      const slashDate = formatSlashDate(target.subExpiryIso);
-      const vars = getSubscriptionStageVars(target.subDaysRemaining, slashDate);
-      if (!vars) continue;
-
-      const var1 = vars.statusLabel.slice(0, 25);
-      const var2 = vars.expiryDetail.slice(0, 30);
-      const whatsappText = `(منصة بلّغني): اشتراك ملصق بلّغني ${var1} لاستمرار الخدمة (${var2}) — منصة بلّغني`;
-
-      const delivery = await sendWhatsappWithSmsFallback(
-        target.ownerPhone,
-        whatsappText,
-        () => sendSubscriptionExpirySms(target.ownerPhone, var1, var2),
-        {
-          twilioContentSid: TWILIO_CONTENT_SIDS.SUBSCRIPTION,
-          twilioContentVariables: {
-            "1": var1,
-            "2": var2,
-          },
+    // 1. إشعارات انتهاء الاشتراك المعتمدة (السنوي: 30، 15، 5، 0، -7 | الشهري: 7، 0، -7) مع إعادة التحقق قبل الإرسال
+    const subDispatch = await processSubscriptionExpiryNotifications({
+      candidates: subCandidates,
+      now: nowDate,
+      forceAll,
+      recheckCandidate: async (tagCode) => {
+        const [{ data: freshTag }, { data: freshSticker }] = await Promise.all([
+          supabaseAdmin
+            .from("tags")
+            .select("*")
+            .eq("tag_code", tagCode)
+            .maybeSingle(),
+          supabaseAdmin
+            .from("stickers")
+            .select("*")
+            .eq("code", tagCode)
+            .maybeSingle(),
+        ]);
+        if (!freshTag) return null;
+        if (freshSticker) {
+          stickerByCode.set(tagCode, freshSticker as Record<string, unknown>);
         }
-      );
-
-      if ((delivery.whatsappOk || delivery.smsOk) && target.tagCode) {
+        return toSubscriptionCandidate(freshTag as Record<string, unknown>);
+      },
+      sendNotice: async (evaluated) =>
+        sendWhatsappWithSmsFallback(
+          evaluated.ownerPhone,
+          evaluated.whatsappText,
+          () =>
+            sendSubscriptionExpirySms(
+              evaluated.ownerPhone,
+              evaluated.var1,
+              evaluated.var2
+            ),
+          {
+            twilioContentSid: TWILIO_CONTENT_SIDS.SUBSCRIPTION,
+            twilioContentVariables: {
+              "1": evaluated.var1,
+              "2": evaluated.var2,
+            },
+          }
+        ),
+      markSent: async (tagCode, stageKey, sentAtIso) => {
         try {
-          await supabaseAdmin
+          const { error } = await supabaseAdmin
             .from("tags")
             .update({
               last_sub_reminder_stage: stageKey,
-              last_sub_reminder_sent_at: new Date().toISOString(),
+              last_sub_reminder_sent_at: sentAtIso,
             })
-            .eq("tag_code", target.tagCode);
-        } catch {
-          // ignore if dedup columns are not yet present in remote tags table
+            .eq("tag_code", tagCode);
+          if (error) return { ok: false, error: error.message };
+          return { ok: true };
+        } catch (e) {
+          return {
+            ok: false,
+            error: e instanceof Error ? e.message : "mark_sent_failed",
+          };
         }
-      }
+      },
+    });
 
+    for (const r of subDispatch.results) {
+      if (!r.sent) continue;
       results.push({
         kind: "subscription_expiry",
-        tagCode: target.tagCode,
-        stageKey,
-        title: "اشتراك ملصق بَلِّغْنِي",
-        expiryDate: slashDate,
-        daysRemaining: target.subDaysRemaining,
-        ...delivery,
+        tagCode: r.tagCode,
+        stageKey: r.stageKey,
+        title:
+          r.scheduleKind === "monthly"
+            ? "اشتراك ملصق بَلِّغْنِي (شهري)"
+            : "اشتراك ملصق بَلِّغْنِي (سنوي)",
+        expiryDate: r.expiryDate,
+        daysRemaining: r.daysRemaining,
+        whatsappOk: r.whatsappOk,
+        smsAttempted: r.smsAttempted,
+        smsOk: r.smsOk,
+        ...(r.smsError ? { smsError: r.smsError } : {}),
       });
     }
 
@@ -548,9 +627,9 @@ async function handleRemindersCron(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
-  return handleRemindersCron(request);
+  return handleRemindersCron(request, false);
 }
 
 export async function POST(request: NextRequest) {
-  return handleRemindersCron(request);
+  return handleRemindersCron(request, true);
 }

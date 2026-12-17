@@ -15,6 +15,12 @@ import { Button } from "@/components/ui/button";
 import { LibyaPhoneInput } from "@/components/ui/libya-phone-input";
 import { SmartOtpModal } from "@/components/auth/smart-otp-modal";
 import { PACKAGES, type PackageType } from "@/lib/packages";
+import {
+  PAYMENT_METHODS,
+  isExternalPaymentProviderConfigured,
+  type PaymentMethodId,
+} from "@/lib/payments";
+import { SUBSCRIPTION_PLANS } from "@/lib/subscription-rules";
 import { cn, formatFullLibyaE164 } from "@/lib/utils";
 import { saveOwnerSession } from "@/lib/auth-session";
 
@@ -47,7 +53,9 @@ export function StickerActivationClient({
   prepaidPackageName,
 }: StickerActivationClientProps) {
   const [mode, setMode] = React.useState(initialMode);
-  const [selectedPkg, setSelectedPkg] = React.useState<PackageType>("nabbihni");
+  const [selectedPkg, setSelectedPkg] = React.useState<PackageType>("yearly");
+  const [paymentMethod, setPaymentMethod] =
+    React.useState<PaymentMethodId>("bank_card");
   const [phoneDigits, setPhoneDigits] = React.useState("");
   const [ownerName, setOwnerName] = React.useState("");
   const [vehicleInfo, setVehicleInfo] = React.useState("");
@@ -86,6 +94,15 @@ export function StickerActivationClient({
     if (mode === "prepaid_ready") {
       if (!vehicleInfo.trim() || !vehicleColor.trim() || !city.trim()) {
         setError("يرجى تعبئة نوع وموديل السيارة، لون السيارة، والمدينة لإتمام الربط.");
+        return;
+      }
+    }
+
+    if (mode !== "gift_ready" && mode !== "prepaid_ready") {
+      if (!isExternalPaymentProviderConfigured(paymentMethod)) {
+        setError(
+          "تفعيل الاشتراك عبر الدفع الإلكتروني قيد الربط مع شركة الدفع المعتمدة ولم يُفعّل بعد. يمكنك الطلب نقداً عبر صفحة الطلب أو التفعيل عبر الموزع المعتمد."
+        );
         return;
       }
     }
@@ -151,8 +168,9 @@ export function StickerActivationClient({
 
       const isGift = mode === "gift_ready";
       const isPrepaid = mode === "prepaid_ready";
+      const isMonthly = selectedPkg === "monthly";
       const fallbackExpiry = new Date(
-        Date.now() + (isGift ? 30 : 365) * 24 * 60 * 60 * 1000
+        Date.now() + (isGift || isMonthly ? 30 : 365) * 24 * 60 * 60 * 1000
       )
         .toISOString()
         .slice(0, 10);
@@ -161,10 +179,12 @@ export function StickerActivationClient({
         data.sticker?.subscriptionExpiresAt ||
         fallbackExpiry;
       const pkgLabel = isGift
-        ? "باقة هدية - شهر مجاني"
+        ? SUBSCRIPTION_PLANS.gift.nameAr
         : isPrepaid
-          ? prepaidPackageName || "باقة نَبِّهْنِي"
-          : PACKAGES[selectedPkg]?.name || "باقة نَبِّهْنِي";
+          ? prepaidPackageName || SUBSCRIPTION_PLANS.yearly.nameAr
+          : isMonthly
+          ? SUBSCRIPTION_PLANS.monthly.nameAr
+          : SUBSCRIPTION_PLANS.yearly.nameAr;
 
       setActivatedDetails({
         code,
@@ -278,34 +298,64 @@ export function StickerActivationClient({
 
       <form onSubmit={handleSubmit} className="space-y-4">
         {mode !== "gift_ready" && mode !== "prepaid_ready" && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {([PACKAGES.basic, PACKAGES.nabbihni] as const).map((pkg) => (
-              <button
-                key={pkg.id}
-                type="button"
-                onClick={() => setSelectedPkg(pkg.id)}
-                className={cn(
-                  "rounded-2xl border p-3.5 text-start transition-all",
-                  selectedPkg === pkg.id
-                    ? "border-2 border-primary bg-secondary/40"
-                    : "border-border bg-white"
-                )}
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {([PACKAGES.monthly, PACKAGES.yearly] as const).map((pkg) => (
+                <button
+                  key={pkg.id}
+                  type="button"
+                  onClick={() => setSelectedPkg(pkg.id)}
+                  className={cn(
+                    "rounded-2xl border p-3.5 text-start transition-all",
+                    selectedPkg === pkg.id
+                      ? "border-2 border-primary bg-secondary/40"
+                      : "border-border bg-white"
+                  )}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-black text-foreground">
+                      {pkg.name}
+                    </span>
+                    <span className="font-mono text-sm font-black text-primary">
+                      {pkg.priceLyd} د.ل
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {pkg.id === "monthly"
+                      ? "30 يوماً • تجديد يدوي"
+                      : "365 يوماً • الأوفر سنوياً"}
+                  </p>
+                </button>
+              ))}
+            </div>
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3 text-[11px] leading-relaxed text-amber-950 space-y-2">
+              <p className="font-bold">
+                بوابة الدفع الإلكتروني (البطاقات المصرفية، التحويل المصرفي، وخدمات الدفع الأخرى) قيد الربط مع المزود المعتمد ولم تُفعّل بعد.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {PAYMENT_METHODS.filter((m) => m.id !== "cash").map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setPaymentMethod(m.id)}
+                    className={cn(
+                      "rounded-full border px-2.5 py-0.5 text-[10px] font-bold",
+                      paymentMethod === m.id
+                        ? "border-primary bg-white text-primary"
+                        : "border-amber-300 bg-white/60 text-amber-900"
+                    )}
+                  >
+                    {m.labelAr} (قيد الربط)
+                  </button>
+                ))}
+              </div>
+              <Link
+                href={`/order?plan=${selectedPkg === "monthly" ? "monthly" : "yearly"}`}
+                className="inline-block font-black text-primary underline"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-black text-foreground">
-                    {pkg.name}
-                  </span>
-                  <span className="font-mono text-sm font-black text-primary">
-                    {pkg.priceLyd} د.ل
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  {pkg.id === "basic"
-                    ? "واتساب فقط • 365 يوماً"
-                    : "SMS + واتساب + نَبِّهْنِي + طوارئ"}
-                </p>
-              </button>
-            ))}
+                أو اطلب التفعيل نقداً (كاش) من صفحة الطلبات ←
+              </Link>
+            </div>
           </div>
         )}
 
@@ -397,7 +447,12 @@ export function StickerActivationClient({
         <Button
           type="submit"
           size="lg"
-          disabled={loading}
+          disabled={
+            loading ||
+            (mode !== "gift_ready" &&
+              mode !== "prepaid_ready" &&
+              !isExternalPaymentProviderConfigured(paymentMethod))
+          }
           className="w-full rounded-2xl"
         >
           {loading ? (
@@ -414,9 +469,11 @@ export function StickerActivationClient({
               ? "تفعيل الشهر الهدية مجاناً الآن"
               : mode === "prepaid_ready"
               ? "تأكيد رقم الهاتف وربط الملصق بحسابي"
-              : mode === "expired"
-              ? `تجديد الاشتراك (${PACKAGES[selectedPkg].priceLyd} د.ل)`
-              : `ادفع وفعّل الملصق أونلاين (${PACKAGES[selectedPkg].priceLyd} د.ل)`}
+              : isExternalPaymentProviderConfigured(paymentMethod)
+              ? mode === "expired"
+                ? `تجديد الاشتراك (${PACKAGES[selectedPkg].priceLyd} د.ل)`
+                : `تفعيل الاشتراك (${PACKAGES[selectedPkg].priceLyd} د.ل)`
+              : "بانتظار ربط شركة الدفع المعتمدة"}
           </span>
         </Button>
       </form>

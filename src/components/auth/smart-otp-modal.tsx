@@ -361,7 +361,7 @@ export function SmartOtpModal({
                   <RotateCcw className="h-3 w-3 animate-spin text-white/30" />
                   <span>
                     إعادة الإرسال متاحة بعد:{" "}
-                    <strong className="font-mono text-white/90">
+                    <strong dir="ltr" className="font-mono text-white/90">
                       00:{countdown.toString().padStart(2, "0")}
                     </strong>
                   </span>

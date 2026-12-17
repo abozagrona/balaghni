@@ -96,19 +96,18 @@ async function defaultSendNotificationSms(params: {
     return { skip: true, reason: "basic_plan_no_sms_fallback" };
   }
 
-  const { data: reportRow } = await supabaseAdmin
+  const { data: reportRow, error: reportErr } = await supabaseAdmin
     .from("reports")
-    .select("id, reason_title, message, reason_badge, owner_reply, created_at")
+    .select("id, reason_title, message, reason_badge, created_at")
     .eq("id", reportId)
     .maybeSingle();
 
-  if (!reportRow) {
+  if (reportErr || !reportRow) {
     return { skip: true, reason: "report_not_found" };
   }
 
   const badge = String(reportRow.reason_badge || "");
   if (
-    reportRow.owner_reply ||
     badge.includes("تم التسليم") ||
     badge.includes("تمت القراءة") ||
     badge.includes("SMS")

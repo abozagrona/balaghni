@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import crypto from "node:crypto";
 import {
   getTagDashboardData,
+  hashAdminPinScrypt,
   upsertVehicleDocumentForTag,
   addMaintenanceRecordForTag,
   supabaseAdmin,
@@ -12,8 +12,6 @@ import { getStickerLifecycle } from "@/lib/lifecycle-service";
 import { formatBalaghniTagCode } from "@/lib/utils";
 import {
   verifyOwnerSessionFromRequest,
-  attachOwnerSessionCookie,
-  createOwnerSessionToken,
 } from "@/lib/security-tokens";
 
 async function authorizeDashboardTagAccess(
@@ -153,25 +151,47 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === "update_owner_profile") {
-      if (auth.ownerPhone && !auth.isSuperAdmin) {
+      if (!auth.isSuperAdmin) {
         return NextResponse.json(
           {
             ok: false,
             error:
-              "تعديل بيانات المركبة واسم المالك متاح فقط عبر لوحة إدارة المنصة.",
+              "تعديل بيانات المركبة وإدارة الحساب متاح فقط لمالك المنصة.",
           },
           { status: 403 }
         );
       }
+      const existingData = await getTagDashboardData(tagCode);
+      const existingOwnerPhone = String(existingData.tag?.ownerPhone || "").trim();
+      const hasExistingOwner = Boolean(
+        existingOwnerPhone && existingOwnerPhone !== "-"
+      );
       const ownerName =
         body.ownerName !== undefined ? String(body.ownerName).trim() : undefined;
       const vehicleInfo =
         body.vehicleInfo !== undefined ? String(body.vehicleInfo).trim() : undefined;
       const city = body.city !== undefined ? String(body.city).trim() : undefined;
-      const ownerPhone =
+      const requestedOwnerPhone =
         body.ownerPhone !== undefined ? String(body.ownerPhone).trim() : undefined;
+
+      if (hasExistingOwner && requestedOwnerPhone !== undefined) {
+        const reqDigits = requestedOwnerPhone.replace(/[^\d]/g, "").slice(-9);
+        const curDigits = existingOwnerPhone.replace(/[^\d]/g, "").slice(-9);
+        if (reqDigits !== curDigits) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                "لا يمكن تغيير ملكية الحساب أو نقل رقم الهاتف المالك نهائياً.",
+            },
+            { status: 403 }
+          );
+        }
+      }
+
+      const ownerPhone = hasExistingOwner ? undefined : requestedOwnerPhone;
       const newPin =
-        body.newPin !== undefined && String(body.newPin).trim().length >= 4
+        body.newPin !== undefined && String(body.newPin).trim().length > 0
           ? String(body.newPin).trim()
           : undefined;
 
@@ -181,11 +201,9 @@ export async function POST(request: NextRequest) {
       if (ownerPhone !== undefined && ownerPhone.length > 0) {
         updateFields.owner_phone = ownerPhone;
       }
-      if (newPin) {
-        updateFields.owner_pin_hash = crypto
-          .createHash("sha256")
-          .update(newPin)
-          .digest("hex");
+      const hashedPin = newPin ? hashAdminPinScrypt(newPin) : undefined;
+      if (hashedPin) {
+        updateFields.owner_pin_hash = hashedPin;
       }
 
       if (Object.keys(updateFields).length > 0) {
@@ -193,6 +211,13 @@ export async function POST(request: NextRequest) {
           .from("tags")
           .update(updateFields)
           .eq("tag_code", tagCode);
+      }
+
+      if (hashedPin && hasExistingOwner) {
+        await supabaseAdmin
+          .from("tags")
+          .update({ owner_pin_hash: hashedPin })
+          .eq("owner_phone", existingOwnerPhone);
       }
 
       if (ownerName !== undefined) {
@@ -260,22 +285,11 @@ export async function POST(request: NextRequest) {
         getStickerLifecycle(tagCode),
       ]);
 
-      const response = NextResponse.json({
+      return NextResponse.json({
         ok: true,
         tag: updatedData.tag,
         lifecycle: updatedLifecycle,
       });
-
-      // تحديث كوكي جلسة المالك في حال تغير رقم الهاتف
-      if (ownerPhone && !auth.isSuperAdmin) {
-        const newToken = createOwnerSessionToken({
-          tagCode,
-          ownerPhone,
-        });
-        attachOwnerSessionCookie(response, newToken, tagCode);
-      }
-
-      return response;
     }
 
     if (action === "upsert_document") {

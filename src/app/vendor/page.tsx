@@ -57,7 +57,9 @@ export default function VendorPortalPage() {
   const [loginLoading, setLoginLoading] = React.useState(false);
 
   const [stickerCode, setStickerCode] = React.useState("");
-  const [selectedPkg, setSelectedPkg] = React.useState<PackageType>("nabbihni");
+  const [selectedPlan, setSelectedPlan] = React.useState<"monthly" | "yearly">(
+    "yearly"
+  );
   const [customerPhone, setCustomerPhone] = React.useState("");
   const [customerName, setCustomerName] = React.useState("");
   const [activating, setActivating] = React.useState(false);
@@ -138,7 +140,8 @@ export default function VendorPortalPage() {
         body: JSON.stringify({
           action: "activate_cash",
           code: stickerCode.trim(),
-          packageType: selectedPkg,
+          packageType: selectedPlan,
+          planType: selectedPlan,
           customerPhone,
           customerName: customerName.trim(),
         }),
@@ -302,7 +305,7 @@ export default function VendorPortalPage() {
                       تفعيل ملصق كاش لزبون
                     </h2>
                     <p className="text-xs text-muted-foreground">
-                      تفعيل فوري لـ 365 يوماً وخصم من العهدة وإشعار الزبون
+                      تفعيل فوري للاشتراك الشهري (30 يوماً) أو السنوي (365 يوماً) وخصم من العهدة
                     </p>
                   </div>
                 </div>
@@ -324,15 +327,19 @@ export default function VendorPortalPage() {
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
-                    {([PACKAGES.basic, PACKAGES.nabbihni] as const).map(
+                    {([PACKAGES.monthly, PACKAGES.yearly] as const).map(
                       (pkg) => (
                         <button
                           key={pkg.id}
                           type="button"
-                          onClick={() => setSelectedPkg(pkg.id)}
+                          onClick={() =>
+                            setSelectedPlan(
+                              pkg.id === "monthly" ? "monthly" : "yearly"
+                            )
+                          }
                           className={cn(
                             "rounded-2xl border p-3 text-start transition-all",
-                            selectedPkg === pkg.id
+                            selectedPlan === pkg.id
                               ? "border-2 border-primary bg-secondary/40"
                               : "border-border bg-white"
                           )}
@@ -399,7 +406,7 @@ export default function VendorPortalPage() {
                       <PackageCheck className="h-4 w-4" />
                     )}
                     <span>
-                      تفعيل كاش الآن ({PACKAGES[selectedPkg].priceLyd} د.ل)
+                      تفعيل كاش الآن ({PACKAGES[selectedPlan].priceLyd} د.ل)
                     </span>
                   </Button>
                 </form>

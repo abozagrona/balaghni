@@ -23,8 +23,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const formattedCode = formatBalaghniTagCode(tagCode);
     const body = await request.json();
 
-    const pin = String(body.pin || "000000").trim() || "000000";
-    const skipScratchPin = pin === "000000" || Boolean(body.skipScratchPin);
+    // ميزة Scratch-PIN ملغاة نهائياً (RULE 01) — لا يُطلب رمز خدش ولا رمز PIN عند التفعيل
+    const pin = "000000";
+    const skipScratchPin = true;
     const rawPhone = String(body.ownerPhone || "").trim();
     const vehicleInfo = String(body.vehicleInfo || "").trim();
     const city = String(body.city || "طرابلس").trim();

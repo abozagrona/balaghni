@@ -556,8 +556,8 @@ function DashboardContent() {
               يرجى تسجيل الدخول برقم هاتفك ورمز المرور للوصول إلى لوحة تحكم
               مركبتك.
             </p>
-            <Button onClick={handleLogout} size="lg" className="w-full rounded-2xl">
-              الانتقال إلى صفحة تسجيل الدخول
+            <Button asChild size="lg" className="w-full rounded-2xl">
+              <Link href="/login">الانتقال إلى صفحة تسجيل الدخول</Link>
             </Button>
           </div>
         </main>
@@ -577,7 +577,7 @@ function DashboardContent() {
     activationSource:
       lifecycle?.activationSource || tagData.activationSource || null,
     notificationChannel: tagData.alertChannel || null,
-    defaultPlan: "basic",
+    defaultPlan: "yearly",
   });
   const planDisplay = getPlanDisplayInfo(activePlanType);
 
@@ -594,7 +594,10 @@ function DashboardContent() {
     if (!effectiveStartsAt) return null;
     const d = new Date(effectiveStartsAt);
     if (Number.isNaN(d.getTime())) return null;
-    d.setUTCDate(d.getUTCDate() + (activePlanType === "gift" ? 30 : 365));
+    d.setUTCDate(
+      d.getUTCDate() +
+        (activePlanType === "gift" || activePlanType === "monthly" ? 30 : 365)
+    );
     return d.toISOString();
   })();
 
@@ -764,7 +767,7 @@ function DashboardContent() {
                   <span
                     className={cn(
                       "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold",
-                      activePlanType === "basic"
+                      activePlanType === "basic" || activePlanType === "monthly"
                         ? "border border-sky-400/35 bg-sky-500/15 text-sky-200"
                         : activePlanType === "gift"
                         ? "border border-purple-400/40 bg-purple-500/20 text-purple-200"
@@ -782,20 +785,20 @@ function DashboardContent() {
                     if (remainingDays <= 0 || lifecycle?.status === "expired") {
                       return (
                         <Link
-                          href="/order"
+                          href="/order?plan=monthly"
                           className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/20 px-3 py-1 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
                         >
                           <Clock className="h-3.5 w-3.5" />
-                          منتهي الصلاحية — اضغط لتجديد الاشتراك أو الترقية
+                          منتهي الصلاحية — اضغط للتجديد اليدوي (شهري 10 د.ل / سنوي 99 د.ل)
                         </Link>
                       );
                     }
                     return (
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-500/15 px-3 py-1 text-xs font-bold text-sky-200">
                         <Clock className="h-3.5 w-3.5" />
-                        {activePlanType === "gift"
+                        {activePlanType === "gift" || activePlanType === "monthly"
                           ? `متبقي ${remainingDays} من 30 يوماً (ينتهي ${formatSlashDateYmd(effectiveExpiresAt)})`
-                          : `باقي ${remainingDays} يوماً (ينتهي ${formatSlashDateYmd(effectiveExpiresAt)})`}
+                          : `باقي ${remainingDays} من 365 يوماً (ينتهي ${formatSlashDateYmd(effectiveExpiresAt)})`}
                       </span>
                     );
                   })()}
@@ -821,17 +824,30 @@ function DashboardContent() {
                         : ""}
                     </span>
                   )}
+                  <span className="mt-1.5 block text-[11px] text-white/60">
+                    التجديد يدوي باختيارك لوسيلة الدفع (لا يوجد تجديد تلقائي ولا استرداد بعد الاشتراك). عند التحويل إلى الاشتراك السنوي يُلغى الاشتراك الحالي فوراً ويبدأ السنوي مباشرة دون ترحيل للأيام المتبقية.
+                  </span>
                 </p>
 
-                {activePlanType === "gift" && (
-                  <div className="pt-1">
+                {(activePlanType === "gift" || activePlanType === "monthly") && (
+                  <div className="pt-1 flex flex-wrap gap-2">
                     <Button
                       asChild
                       size="sm"
                       className="rounded-xl bg-amber-500 text-black hover:bg-amber-400 font-black"
                     >
-                      <Link href="/order">
-                        تجديد الاشتراك أو الترقية بعد انتهاء الشهر
+                      <Link href="/order?plan=yearly">
+                        التحويل الفوري للاشتراك السنوي (99 د.ل / 365 يوماً)
+                      </Link>
+                    </Button>
+                    <Button
+                      asChild
+                      size="sm"
+                      variant="outline"
+                      className="rounded-xl border-white/25 bg-white/5 text-white hover:bg-white/15 font-bold"
+                    >
+                      <Link href="/order?plan=monthly">
+                        تجديد شهري يدوي (10 د.ل / 30 يوماً)
                       </Link>
                     </Button>
                   </div>
@@ -1027,8 +1043,8 @@ function DashboardContent() {
               </p>
               <div className="mt-4">
                 <Button asChild size="sm" className="rounded-xl">
-                  <Link href="/order?tier=nabbihni">
-                    ترقية إلى باقة نَبِّهْنِي
+                  <Link href="/order?plan=yearly">
+                    ترقية إلى الاشتراك السنوي (99 د.ل / 365 يوماً)
                   </Link>
                 </Button>
               </div>
@@ -1066,7 +1082,7 @@ function DashboardContent() {
                   className="rounded-2xl"
                 >
                   <Plus className="h-4 w-4" />
-                  <span>+ إضافة وثيقة لمتابعتها</span>
+                  <span>إضافة وثيقة لمتابعتها</span>
                 </Button>
               )}
             </div>
@@ -1493,7 +1509,8 @@ function DashboardContent() {
                   onClick={() => setShowAddMaintenance(true)}
                   className="mt-5 rounded-2xl"
                 >
-                  <span>+ تسجيل صيانة جديدة</span>
+                  <Plus className="h-4 w-4" />
+                  <span>تسجيل صيانة جديدة</span>
                 </Button>
               </div>
             ) : (

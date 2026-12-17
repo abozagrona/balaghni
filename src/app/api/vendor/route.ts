@@ -5,7 +5,6 @@ import {
   listVendors,
   vendorActivateCashSticker,
 } from "@/lib/lifecycle-service";
-import { normalizePackageType } from "@/lib/packages";
 import { formatFullLibyaE164 } from "@/lib/utils";
 import {
   createVendorSessionToken,
@@ -17,6 +16,7 @@ import {
   checkPinRateLimitAsync,
   recordPinFailureAsync,
   clearPinFailuresAsync,
+  consumeDistributedRateLimit,
   getClientIp,
 } from "@/lib/rate-limiter";
 
@@ -136,6 +136,28 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const ip = getClientIp(req);
+      const vendorLimit = await consumeDistributedRateLimit(
+        "vendor:activate",
+        `${vendorId}:${ip}`,
+        30,
+        10 * 60 * 1000,
+        "fail_closed"
+      );
+      if (!vendorLimit.allowed) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              vendorLimit.source === "fail_closed"
+                ? vendorLimit.reason || "خدمة التحقق الأمني غير متاحة مؤقتاً."
+                : "تم تجاوز الحد المسموح لتفعيلات التاجر. يرجى الانتظار.",
+            retryAfterSeconds: vendorLimit.retryAfterSeconds,
+          },
+          { status: vendorLimit.source === "fail_closed" ? 503 : 429 }
+        );
+      }
+
       const rawCustomerPhone = String(body.customerPhone || "").trim();
       const customerPhone = rawCustomerPhone
         ? formatFullLibyaE164(rawCustomerPhone)
@@ -149,12 +171,18 @@ export async function POST(req: NextRequest) {
 
       const code = String(body.code || "").trim();
       const customerName = String(body.customerName || "").trim() || "عميل كاش";
-      const packageType = normalizePackageType(body.packageType);
+      const requestedPlan =
+        String(body.planType || body.packageType || "").trim().toLowerCase() ===
+        "monthly"
+          ? "monthly"
+          : "yearly";
+      const packageType = requestedPlan;
 
       const activation = await vendorActivateCashSticker({
         vendorId,
         code,
         packageType,
+        planType: requestedPlan,
         customerPhone: customerPhone || undefined,
         customerName,
       });

@@ -53,13 +53,7 @@ import {
 
 type TagStatus = "LOCKED" | "ACTIVE" | "REVOKED";
 type AlertChannel = "SMS" | "WHATSAPP" | "BOTH";
-type AdminPermission =
-  | "manage_reports"
-  | "manage_tags"
-  | "import_batches"
-  | "manage_admins"
-  | "danger_zone"
-  | "can_live_edit";
+type AdminPermission = string;
 
 interface AdminProfileSession {
   id: string;
@@ -137,11 +131,16 @@ interface AdminTeamMember {
   createdAt: string;
 }
 
-const PERMISSION_LABELS: Record<AdminPermission, string> = {
+const PERMISSION_LABELS: Record<string, string> = {
   manage_reports: "إدارة البلاغات",
   manage_tags: "إدارة الملصقات",
   import_batches: "استيراد الدفعات",
   manage_admins: "إدارة المشرفين",
+  issue_gifts: "منح الهدايا المجانية (شهر)",
+  activate_subscriptions: "تفعيل الاشتراكات والتحويل للسنوي",
+  manage_orders: "إدارة الطلبات",
+  manage_vendors: "إدارة التجار ونقاط البيع",
+  manage_treasury: "المبيعات والخزينة",
   danger_zone: "العمليات الخطرة",
   can_live_edit: "السماح بتعديل الموقع المباشر (can_live_edit)",
 };
@@ -151,9 +150,18 @@ const ALL_PERMISSIONS: AdminPermission[] = [
   "manage_tags",
   "import_batches",
   "manage_admins",
+  "issue_gifts",
+  "activate_subscriptions",
+  "manage_orders",
+  "manage_vendors",
+  "manage_treasury",
   "danger_zone",
   "can_live_edit",
 ];
+
+function getPermissionLabel(perm: string): string {
+  return PERMISSION_LABELS[perm] || perm;
+}
 
 const ADMIN_SESSION_STORAGE_KEY = "balaghni_enterprise_admin_session";
 
@@ -236,24 +244,26 @@ export default function ExecutiveAdminDashboardPage() {
     React.useState<AlertChannel>("BOTH");
   const [editPlanType, setEditPlanType] = React.useState<PlanType>("basic");
 
-  // نافذة فك ربط البصمة (Passkey) الخاصة بالمالك
+  // نافذة فك ربط البصمة (Passkey) وإعادة تعيين PIN الدخول الخاصة بالمالك
   const [securityModalTag, setSecurityModalTag] =
     React.useState<AdminTagRecord | null>(null);
+  const [resetOwnerPinInput, setResetOwnerPinInput] = React.useState("");
 
   // نافذة بطاقة تفاصيل الزبون والاشتراك
   const [detailsModalTag, setDetailsModalTag] =
     React.useState<AdminTagRecord | null>(null);
   const [convertingToGift, setConvertingToGift] = React.useState(false);
   const [codActionLoading, setCodActionLoading] = React.useState(false);
+  const [subscriptionActionLoading, setSubscriptionActionLoading] =
+    React.useState(false);
 
   // نافذة استعراض وتأكيد إعادة ضبط المصنع
   const [factoryResetModalTag, setFactoryResetModalTag] =
     React.useState<AdminTagRecord | null>(null);
   const [factoryResetLoading, setFactoryResetLoading] = React.useState(false);
 
-  // تبويب استيراد الدفعات (CSV / JSON) وإدخال ملصق مطبوع مفرد
+  // تبويب استيراد الدفعات (CSV / JSON) وإدخال ملصق مطبوع مفرد (بدون Scratch-PIN)
   const [singleTagCode, setSingleTagCode] = React.useState("");
-  const [singleScratchPin, setSingleScratchPin] = React.useState("");
   const [importing, setImporting] = React.useState(false);
 
   // تبويب إدارة فريق المشرفين (Team & RBAC - admin_profiles)
@@ -264,6 +274,7 @@ export default function ExecutiveAdminDashboardPage() {
   const [newMemberPerms, setNewMemberPerms] = React.useState<
     AdminPermission[]
   >(["manage_reports", "manage_tags"]);
+  const [newCustomPermInput, setNewCustomPermInput] = React.useState("");
 
   // بطاقة بيانات الدخول المولدة تلقائياً (إنشاء / إعادة تعيين)
   const [issuedCredentials, setIssuedCredentials] = React.useState<{
@@ -284,6 +295,7 @@ export default function ExecutiveAdminDashboardPage() {
   const [editMemberPerms, setEditMemberPerms] = React.useState<
     AdminPermission[]
   >([]);
+  const [editCustomPermInput, setEditCustomPermInput] = React.useState("");
   const [deletingMember, setDeletingMember] =
     React.useState<AdminTeamMember | null>(null);
 
@@ -298,9 +310,14 @@ export default function ExecutiveAdminDashboardPage() {
   const [changePassLoading, setChangePassLoading] = React.useState(false);
 
   const isSuperAdmin = adminSession?.role === "SUPER_ADMIN";
+  const activePermissions = adminSession?.permissions || [];
   const canManageAdmins =
+    isSuperAdmin || Boolean(activePermissions.includes("manage_admins"));
+  const canIssueGifts =
+    isSuperAdmin || Boolean(activePermissions.includes("issue_gifts"));
+  const canActivateSubscriptions =
     isSuperAdmin ||
-    Boolean(adminSession?.permissions?.includes("manage_admins"));
+    Boolean(activePermissions.includes("activate_subscriptions"));
 
   // نافذة تأكيد مسح الملصق نهائياً (للأدمن الرئيسي فقط)
   const [deleteModalTag, setDeleteModalTag] =
@@ -1298,12 +1315,14 @@ export default function ExecutiveAdminDashboardPage() {
     if (!securityModalTag) return;
 
     try {
+      const trimmedPin = resetOwnerPinInput.trim();
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: getAdminHeaders(),
         body: JSON.stringify({
           action: "reset_owner_security",
           tagCode: securityModalTag.tagCode,
+          newOwnerPin: trimmedPin || undefined,
           adminId,
           adminName,
           sessionToken: adminSession?.sessionToken,
@@ -1320,14 +1339,84 @@ export default function ExecutiveAdminDashboardPage() {
         setTags(data.tags || []);
         setAuditLogs(data.auditLogs || []);
         setSecurityModalTag(null);
+        setResetOwnerPinInput("");
         showToast(
-          `تم فك ربط البصمة للملصق (${securityModalTag.tagCode}) بنجاح ✓`
+          trimmedPin
+            ? `تم فك ربط البصمة وتحديث PIN الدخول الموحد للمالك (${securityModalTag.tagCode}) بنجاح ✓`
+            : `تم فك ربط البصمة للملصق (${securityModalTag.tagCode}) بنجاح ✓`
         );
       } else {
-        showToast(data.error || "تعذر فك ربط البصمة.");
+        showToast(data.error || "تعذر إعادة تعيين أمان المالك.");
       }
     } catch {
-      showToast("تعذر فك ربط البصمة نتيجة خطأ في الاتصال.");
+      showToast("تعذر إعادة تعيين أمان المالك نتيجة خطأ في الاتصال.");
+    }
+  };
+
+  const handleDetailsSubscriptionAction = async (
+    tagCode: string,
+    mode: "monthly" | "yearly" | "switch_to_yearly"
+  ) => {
+    if (
+      mode === "switch_to_yearly" &&
+      !window.confirm(
+        "عند التحويل إلى الاشتراك السنوي (99 د.ل / 365 يوماً) ينتهي الاشتراك الحالي فوراً وتُفقد أي أيام متبقية دون ترحيل. هل تريد المتابعة؟"
+      )
+    ) {
+      return;
+    }
+    setSubscriptionActionLoading(true);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: getAdminHeaders(),
+        body: JSON.stringify(
+          mode === "switch_to_yearly"
+            ? {
+                action: "switch_to_yearly",
+                tagCode,
+                adminId,
+                adminName,
+                sessionToken: adminSession?.sessionToken,
+              }
+            : {
+                action: "activate_subscription",
+                tagCode,
+                planType: mode,
+                adminId,
+                adminName,
+                sessionToken: adminSession?.sessionToken,
+              }
+        ),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || data.sessionExpired) {
+        handleAdminLogout(
+          "انتهت جلسة المدير تلقائياً لأسباب أمنية، يرجى تسجيل الدخول مجدداً."
+        );
+        return;
+      }
+      if (res.ok && data.ok) {
+        setTags(data.tags || []);
+        setAuditLogs(data.auditLogs || []);
+        const updated = (data.tags || []).find(
+          (t: AdminTagRecord) => t.tagCode === tagCode
+        );
+        if (updated) setDetailsModalTag(updated);
+        showToast(
+          mode === "switch_to_yearly"
+            ? `تم التحويل الفوري للملصق (${tagCode}) إلى الاشتراك السنوي (365 يوماً) ✓`
+            : mode === "monthly"
+            ? `تم تفعيل الاشتراك الشهري (10 د.ل / 30 يوماً) للملصق (${tagCode}) ✓`
+            : `تم تفعيل الاشتراك السنوي (99 د.ل / 365 يوماً) للملصق (${tagCode}) ✓`
+        );
+      } else {
+        showToast(data.error || "تعذر تحديث الاشتراك.");
+      }
+    } catch {
+      showToast("تعذر تنفيذ العملية نتيجة خطأ في الاتصال.");
+    } finally {
+      setSubscriptionActionLoading(false);
     }
   };
 
@@ -1411,10 +1500,10 @@ export default function ExecutiveAdminDashboardPage() {
     }
   };
 
-  // إدخال ملصق مطبوع مفرد مع حساب SHA-256 وحفظه مشفراً
+  // إدخال ملصق مطبوع مفرد إلى المخزن بحالة LOCKED (بدون Scratch-PIN)
   const handleSingleTagInsert = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!singleTagCode.trim() || !singleScratchPin.trim() || importing) return;
+    if (!singleTagCode.trim() || importing) return;
 
     setImporting(true);
     try {
@@ -1430,7 +1519,6 @@ export default function ExecutiveAdminDashboardPage() {
           items: [
             {
               tagCode: formatted,
-              scratchPin: singleScratchPin.trim(),
             },
           ],
         }),
@@ -1446,10 +1534,11 @@ export default function ExecutiveAdminDashboardPage() {
         setTags(data.tags || []);
         setAuditLogs(data.auditLogs || []);
         setSingleTagCode("");
-        setSingleScratchPin("");
         showToast(
-          `تم تشفير رمز الخدش (SHA-256) وإدراج الملصق (${formatted}) بحالة LOCKED ✓`
+          `تم إدراج الملصق (${formatted}) في المخزن غير المخصص بحالة LOCKED ✓`
         );
+      } else {
+        showToast(data.error || "تعذر إدراج الملصق.");
       }
     } finally {
       setImporting(false);
@@ -2441,7 +2530,7 @@ export default function ExecutiveAdminDashboardPage() {
             <span>الطلبات الواردة ({pendingOrdersCount})</span>
           </button>
 
-          {isSuperAdmin && (
+          {canIssueGifts && (
             <button
               type="button"
               onClick={() => setActiveTab("gifts")}
@@ -2513,6 +2602,7 @@ export default function ExecutiveAdminDashboardPage() {
             <span>فريق المشرفين والصلاحيات ({teamMembers.length})</span>
           </button>
 
+          {isSuperAdmin && (
           <button
             type="button"
             onClick={() => setActiveTab("danger")}
@@ -2526,6 +2616,7 @@ export default function ExecutiveAdminDashboardPage() {
             <Trash2 className="h-4 w-4" />
             <span>منطقة الطوارئ (Danger Zone)</span>
           </button>
+          )}
         </nav>
 
         {/* ==================================================================== */}
@@ -2904,7 +2995,7 @@ export default function ExecutiveAdminDashboardPage() {
                   </h2>
                   <p className="text-xs text-white/60">
                     متوافق مع مخرجات أداة التوليد المحلية (print_batch.csv) —
-                    يحسب SHA-256 ويدرجها بحالة LOCKED
+                    يدرجها كمخزون غير مخصص بحالة LOCKED (ميزة Scratch-PIN ملغاة)
                   </p>
                 </div>
               </div>
@@ -2913,11 +3004,11 @@ export default function ExecutiveAdminDashboardPage() {
                 <Upload className="h-8 w-8 text-primary" />
                 <span className="mt-3 text-sm font-black text-white">
                   {importing
-                    ? "جاري تشفير واستيراد الدفعة..."
+                    ? "جاري استيراد الدفعة إلى المخزن..."
                     : "اضغط لاختيار ملف الدفعة (CSV أو JSON)"}
                 </span>
                 <span className="mt-1 text-xs text-white/55">
-                  يدعم صيغة: code, qr_url, batch_name, status (أو qr_url, tag_code, scratch_pin)
+                  يدعم صيغة: code, qr_url, batch_name, status (المخزون غير المخصص يُحفظ حتى التوزيع لاحقاً)
                 </span>
                 <input
                   type="file"
@@ -2969,7 +3060,7 @@ export default function ExecutiveAdminDashboardPage() {
                   className="w-full rounded-2xl"
                 >
                   <Plus className="h-4 w-4" />
-                  <span>تشفير SHA-256 وإدراج في جدول tags</span>
+                  <span>إدراج الملصق في المخزن غير المخصص</span>
                 </Button>
               </form>
             </div>
@@ -3149,10 +3240,60 @@ export default function ExecutiveAdminDashboardPage() {
                         )}
                       >
                         {checked ? "✓ " : ""}
-                        {PERMISSION_LABELS[perm]}
+                        {getPermissionLabel(perm)}
                       </button>
                     );
                   })}
+                </div>
+                {/* صلاحيات مخصصة يحددها المالك حسب كل مشرف */}
+                <div className="mt-2.5 space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={newCustomPermInput}
+                      onChange={(e) => setNewCustomPermInput(e.target.value)}
+                      placeholder="صلاحية مخصصة يحددها المالك (مثال: verify_bank_transfer)"
+                      className="h-9 flex-1 rounded-xl border border-white/15 bg-[#07090E] px-3 font-mono text-xs text-white"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const key = newCustomPermInput.trim();
+                        if (!key) return;
+                        setNewMemberPerms((prev) =>
+                          prev.includes(key) ? prev : [...prev, key]
+                        );
+                        setNewCustomPermInput("");
+                      }}
+                      className="h-9 rounded-xl border-white/15 bg-white/5 text-xs text-white"
+                    >
+                      إضافة صلاحية
+                    </Button>
+                  </div>
+                  {newMemberPerms.filter((p) => !ALL_PERMISSIONS.includes(p))
+                    .length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {newMemberPerms
+                        .filter((p) => !ALL_PERMISSIONS.includes(p))
+                        .map((customPerm) => (
+                          <button
+                            key={customPerm}
+                            type="button"
+                            onClick={() =>
+                              setNewMemberPerms((prev) =>
+                                prev.filter((p) => p !== customPerm)
+                              )
+                            }
+                            className="rounded-lg border border-primary/40 bg-primary/15 px-2.5 py-1 font-mono text-[11px] text-white"
+                          >
+                            {customPerm} ×
+                          </button>
+                        ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -3221,14 +3362,20 @@ export default function ExecutiveAdminDashboardPage() {
                         )}
                       </p>
                       <div className="flex flex-wrap gap-1.5 pt-1">
-                        {member.permissions.map((p) => (
-                          <span
-                            key={p}
-                            className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-bold text-white/80"
-                          >
-                            {PERMISSION_LABELS[p]}
+                        {member.permissions.length === 0 ? (
+                          <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-white/50">
+                            بدون صلاحيات إضافية
                           </span>
-                        ))}
+                        ) : (
+                          member.permissions.map((p) => (
+                            <span
+                              key={p}
+                              className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-bold text-white/80"
+                            >
+                              {getPermissionLabel(p)}
+                            </span>
+                          ))
+                        )}
                       </div>
                     </div>
 
@@ -3308,24 +3455,42 @@ export default function ExecutiveAdminDashboardPage() {
 
         {activeTab === "team" && (
           <div className="mt-6">
-            <AdminLifecyclePanel viewMode="partners" />
+            <AdminLifecyclePanel
+              viewMode="partners"
+              isSuperAdmin={isSuperAdmin}
+              permissions={activePermissions}
+            />
           </div>
         )}
 
-        {activeTab === "orders" && <AdminLifecyclePanel viewMode="orders" />}
+        {activeTab === "orders" && (
+          <AdminLifecyclePanel
+            viewMode="orders"
+            isSuperAdmin={isSuperAdmin}
+            permissions={activePermissions}
+          />
+        )}
 
-        {isSuperAdmin && activeTab === "gifts" && (
-          <AdminLifecyclePanel viewMode="gifts" />
+        {canIssueGifts && activeTab === "gifts" && (
+          <AdminLifecyclePanel
+            viewMode="gifts"
+            isSuperAdmin={isSuperAdmin}
+            permissions={activePermissions}
+          />
         )}
 
         {activeTab === "treasury" && (
-          <AdminLifecyclePanel viewMode="treasury" />
+          <AdminLifecyclePanel
+            viewMode="treasury"
+            isSuperAdmin={isSuperAdmin}
+            permissions={activePermissions}
+          />
         )}
 
         {/* ==================================================================== */}
-        {/* التبويب 5: منطقة الطوارئ وتصفير النظام (Danger Zone) */}
+        {/* التبويب 5: منطقة الطوارئ وتصفير النظام (Danger Zone - للمالك فقط) */}
         {/* ==================================================================== */}
-        {activeTab === "danger" && (
+        {isSuperAdmin && activeTab === "danger" && (
           <section className="rounded-3xl border-2 border-primary/50 bg-primary/10 p-6 sm:p-8 space-y-4">
             <div className="flex items-start gap-3.5">
               <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-white shadow-primary-glow">
@@ -3419,21 +3584,29 @@ export default function ExecutiveAdminDashboardPage() {
               <div>
                 <label className="mb-1 block text-xs font-bold text-white/80">
                   رقم هاتف المالك
+                  {Boolean(editingTag.ownerPhone && editingTag.ownerPhone !== "-") && (
+                    <span className="ms-1 text-[10px] font-normal text-amber-300">
+                      (ملكية غير قابلة للنقل)
+                    </span>
+                  )}
                 </label>
                 <input
                   type="text"
                   dir="ltr"
+                  disabled={Boolean(
+                    editingTag.ownerPhone && editingTag.ownerPhone !== "-"
+                  )}
                   value={editOwnerPhone}
                   onChange={(e) => setEditOwnerPhone(e.target.value)}
                   placeholder="+21891XXXXXXX"
-                  className="h-11 w-full rounded-xl border border-white/15 bg-[#07090E] px-3 font-mono text-xs font-bold text-white"
+                  className="h-11 w-full rounded-xl border border-white/15 bg-[#07090E] px-3 font-mono text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-55"
                 />
               </div>
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-bold text-white/80">
-                نوع الباقة (الأساسية / نَبِّهْنِي / هدية)
+                نوع الباقة (شهري / سنوي{canIssueGifts ? " / هدية" : ""})
               </label>
               <select
                 value={editPlanType}
@@ -3450,9 +3623,19 @@ export default function ExecutiveAdminDashboardPage() {
                 }}
                 className="h-11 w-full rounded-xl border border-white/15 bg-[#07090E] px-3 text-xs font-bold text-white"
               >
-                <option value="basic">الباقة الأساسية (basic - 50 د.ل)</option>
-                <option value="nabbihni">✨ باقة نَبِّهْنِي (nabbihni - 100 د.ل)</option>
-                <option value="gift">🎁 باقة الهدية - شهر مجاني (gift)</option>
+                <option value="monthly">
+                  📅 الاشتراك الشهري (10 د.ل / 30 يوماً)
+                </option>
+                <option value="yearly">
+                  ✨ الاشتراك السنوي (99 د.ل / 365 يوماً)
+                </option>
+                {canIssueGifts && (
+                  <option value="gift">
+                    🎁 باقة الهدية - شهر مجاني (30 يوماً)
+                  </option>
+                )}
+                <option value="basic">الباقة الأساسية (إرث سجل سابق)</option>
+                <option value="nabbihni">باقة نَبِّهْنِي (99 د.ل / 365 يوماً)</option>
               </select>
             </div>
 
@@ -3516,17 +3699,41 @@ export default function ExecutiveAdminDashboardPage() {
               ربط بصمة جديدة.
             </p>
 
+            {isSuperAdmin && (
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-white/85">
+                  إعادة تعيين رمز PIN الموحد للدخول (للمالك فقط — اختياري)
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={resetOwnerPinInput}
+                  onChange={(e) => setResetOwnerPinInput(e.target.value)}
+                  placeholder="اتركه فارغاً لفك البصمة فقط، أو أدخل PIN الجديد"
+                  className="h-11 w-full rounded-xl border border-white/15 bg-[#07090E] px-3 font-mono text-xs font-bold text-white"
+                />
+                <p className="mt-1 text-[11px] text-white/55">
+                  لكل مستخدم رمز PIN واحد يُطلب عند تسجيل الدخول فقط ويُحدّث لجميع ملصقاته.
+                </p>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setSecurityModalTag(null)}
+                onClick={() => {
+                  setSecurityModalTag(null);
+                  setResetOwnerPinInput("");
+                }}
                 className="rounded-xl border-white/20 bg-white/5 text-white"
               >
                 إلغاء
               </Button>
               <Button type="submit" className="rounded-xl">
-                تأكيد فك ربط البصمة
+                {resetOwnerPinInput.trim() && isSuperAdmin
+                  ? "فك البصمة وحفظ PIN الجديد"
+                  : "تأكيد فك ربط البصمة"}
               </Button>
             </div>
           </form>
@@ -3742,7 +3949,14 @@ export default function ExecutiveAdminDashboardPage() {
                         </span>
                         {dTag.buyerPhone && (
                           <a
-                            href={`https://wa.me/${dTag.buyerPhone.replace(/[^\d]/g, "")}`}
+                            href={`https://wa.me/${(() => {
+                              const digits = dTag.buyerPhone.replace(/[^\d]/g, "");
+                              return digits.startsWith("0")
+                                ? `218${digits.slice(1)}`
+                                : digits.startsWith("218")
+                                ? digits
+                                : `218${digits}`;
+                            })()}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/30"
@@ -3837,7 +4051,7 @@ export default function ExecutiveAdminDashboardPage() {
                       >
                         {codActionLoading
                           ? "جاري التفعيل..."
-                          : "تأكيد استلام الكاش وتفعيل الاشتراك السنوي (365 يوماً)"}
+                          : "تأكيد استلام الكاش وتفعيل الاشتراك حسب الباقة"}
                       </Button>
                       <Button
                         type="button"
@@ -3857,20 +4071,52 @@ export default function ExecutiveAdminDashboardPage() {
                     </>
                   )}
 
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={convertingToGift || codActionLoading}
-                    onClick={() => handleConvertToGift(dTag.tagCode)}
-                    className="rounded-xl bg-purple-600 text-white hover:bg-purple-500 font-bold"
-                  >
-                    <Gift className="h-3.5 w-3.5" />
-                    <span>
-                      {convertingToGift
-                        ? "جاري التحويل..."
-                        : "تحويل إلى ملصق هدية (شهر مجاني - 30 يوماً)"}
-                    </span>
-                  </Button>
+                  {canIssueGifts && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={convertingToGift || codActionLoading || subscriptionActionLoading}
+                      onClick={() => handleConvertToGift(dTag.tagCode)}
+                      className="rounded-xl bg-purple-600 text-white hover:bg-purple-500 font-bold"
+                    >
+                      <Gift className="h-3.5 w-3.5" />
+                      <span>
+                        {convertingToGift
+                          ? "جاري التحويل..."
+                          : "تحويل إلى ملصق هدية (شهر مجاني - 30 يوماً)"}
+                      </span>
+                    </Button>
+                  )}
+
+                  {canActivateSubscriptions && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={subscriptionActionLoading || codActionLoading || convertingToGift}
+                        onClick={() =>
+                          handleDetailsSubscriptionAction(dTag.tagCode, "monthly")
+                        }
+                        className="rounded-xl bg-sky-600 text-white hover:bg-sky-500 font-bold"
+                      >
+                        تفعيل شهري (10 د.ل / 30 يوماً)
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={subscriptionActionLoading || codActionLoading || convertingToGift}
+                        onClick={() =>
+                          handleDetailsSubscriptionAction(
+                            dTag.tagCode,
+                            "switch_to_yearly"
+                          )
+                        }
+                        className="rounded-xl bg-amber-600 text-white hover:bg-amber-500 font-bold"
+                      >
+                        التحويل الفوري للسنوي (99 د.ل / 365 يوماً)
+                      </Button>
+                    </>
+                  )}
 
                   <Button
                     type="button"
@@ -4293,30 +4539,90 @@ export default function ExecutiveAdminDashboardPage() {
                 )}
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {ALL_PERMISSIONS.map((perm) => {
-                const checked = editMemberPerms.includes(perm);
-                return (
-                  <button
-                    key={perm}
-                    type="button"
-                    onClick={() =>
-                      setEditMemberPerms((prev) =>
-                        checked ? prev.filter((p) => p !== perm) : [...prev, perm]
-                      )
-                    }
-                    className={cn(
-                      "rounded-xl border px-3 py-2 text-right text-xs font-bold transition",
-                      checked
-                        ? "border-primary bg-primary/20 text-white"
-                        : "border-white/10 bg-[#07090E] text-white/55"
-                    )}
-                  >
-                    {checked ? "✓ " : ""}
-                    {PERMISSION_LABELS[perm]}
-                  </button>
-                );
-              })}
+            <div className="space-y-3">
+              {editingMember.roleTitle.includes("SUPER_ADMIN") && (
+                <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] font-bold text-amber-300">
+                  صلاحيات المالك (SUPER_ADMIN) ثابتة وشاملة ولا يمكن تعديلها.
+                </p>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                {ALL_PERMISSIONS.map((perm) => {
+                  const checked = editMemberPerms.includes(perm);
+                  const isLockedOwner = editingMember.roleTitle.includes("SUPER_ADMIN");
+                  return (
+                    <button
+                      key={perm}
+                      type="button"
+                      disabled={isLockedOwner}
+                      onClick={() =>
+                        setEditMemberPerms((prev) =>
+                          checked ? prev.filter((p) => p !== perm) : [...prev, perm]
+                        )
+                      }
+                      className={cn(
+                        "rounded-xl border px-3 py-2 text-right text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-55",
+                        checked
+                          ? "border-primary bg-primary/20 text-white"
+                          : "border-white/10 bg-[#07090E] text-white/55"
+                      )}
+                    >
+                      {checked ? "✓ " : ""}
+                      {getPermissionLabel(perm)}
+                    </button>
+                  );
+                })}
+              </div>
+              {!editingMember.roleTitle.includes("SUPER_ADMIN") && (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={editCustomPermInput}
+                      onChange={(e) => setEditCustomPermInput(e.target.value)}
+                      placeholder="صلاحية مخصصة يحددها المالك..."
+                      className="h-9 flex-1 rounded-xl border border-white/15 bg-[#07090E] px-3 font-mono text-xs text-white"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const key = editCustomPermInput.trim();
+                        if (!key) return;
+                        setEditMemberPerms((prev) =>
+                          prev.includes(key) ? prev : [...prev, key]
+                        );
+                        setEditCustomPermInput("");
+                      }}
+                      className="h-9 rounded-xl border-white/15 bg-white/5 text-xs text-white"
+                    >
+                      إضافة
+                    </Button>
+                  </div>
+                  {editMemberPerms.filter((p) => !ALL_PERMISSIONS.includes(p))
+                    .length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {editMemberPerms
+                        .filter((p) => !ALL_PERMISSIONS.includes(p))
+                        .map((customPerm) => (
+                          <button
+                            key={customPerm}
+                            type="button"
+                            onClick={() =>
+                              setEditMemberPerms((prev) =>
+                                prev.filter((p) => p !== customPerm)
+                              )
+                            }
+                            className="rounded-lg border border-primary/40 bg-primary/15 px-2.5 py-1 font-mono text-[11px] text-white"
+                          >
+                            {customPerm} ×
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button

@@ -1,8 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  resetOwnerPinByRecoveryKey,
-  resetOwnerPinByOtp,
-} from "@/lib/supabase/client";
+import { resetOwnerPinByOtp } from "@/lib/supabase/client";
 import { verifyOtpCode } from "@/lib/otp-service";
 import { formatFullLibyaE164 } from "@/lib/utils";
 import {
@@ -10,12 +7,6 @@ import {
   createOwnerSessionToken,
   attachOwnerSessionCookie,
 } from "@/lib/security-tokens";
-import {
-  checkPinRateLimitAsync,
-  recordPinFailureAsync,
-  clearPinFailuresAsync,
-  getClientIp,
-} from "@/lib/rate-limiter";
 
 export async function POST(request: NextRequest) {
   try {
@@ -106,62 +97,27 @@ export async function POST(request: NextRequest) {
       return response;
     }
 
-    // 2. المسار الثاني: استرداد الحساب عبر كود بطاقة الأمان المشفرة (BK-XXXX-XXXX) مع حماية القفل
-    if (!/^BK-[A-Z0-9]{4}-[A-Z0-9]{4}(-[A-Z0-9]{4})?$/.test(recoveryKey)) {
+    // 2. مسار الاسترداد الخاص بالملكية (BK-XXXX-XXXX) ملغى — الملكية لا تتغير وإعادة تعيين PIN المنسي تتم عبر مالك المنصة
+    if (recoveryKey) {
       return NextResponse.json(
         {
           ok: false,
+          cancelled: true,
           error:
-            "يرجى إدخال رمز التحقق OTP أو إدخال كود بطاقة الأمان بصيغة صحيحة (BK-XXXX-XXXX).",
+            "لا يوجد مسار استرداد خاص للملكية؛ في حال نسيان رمز الدخول (PIN) يرجى التواصل مع مالك المنصة لإعادة تعيينه.",
         },
-        { status: 400 }
+        { status: 410 }
       );
     }
 
-    const ip = getClientIp(request);
-    const rateKey = `recovery_key:${fullPhone}:${ip}`;
-    const rateLimit = await checkPinRateLimitAsync(rateKey);
-    if (!rateLimit.allowed) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: rateLimit.reason,
-          retryAfterSeconds: rateLimit.retryAfterSeconds,
-        },
-        { status: 429 }
-      );
-    }
-
-    const result = await resetOwnerPinByRecoveryKey({
-      ownerPhone: fullPhone,
-      recoveryKey,
-      newPin,
-    });
-
-    if (!result.ok || !result.record) {
-      await recordPinFailureAsync(rateKey);
-      return NextResponse.json(
-        {
-          ok: false,
-          error:
-            result.error ||
-            "رقم الهاتف أو كود بطاقة الأمان غير مطابق للسجلات المشفرة.",
-        },
-        { status: 403 }
-      );
-    }
-
-    await clearPinFailuresAsync(rateKey);
-    const ownerToken = createOwnerSessionToken({
-      tagCode: result.record.tagCode,
-      ownerPhone: result.record.ownerPhone || fullPhone,
-    });
-    const response = NextResponse.json({
-      ok: true,
-      tag: result.record,
-    });
-    attachOwnerSessionCookie(response, ownerToken, result.record.tagCode);
-    return response;
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          "في حال نسيان رمز الدخول (PIN) يرجى التواصل مع مالك المنصة لإعادة تعيينه أو استخدام التحقق عبر OTP.",
+      },
+      { status: 400 }
+    );
   } catch {
     return NextResponse.json(
       {

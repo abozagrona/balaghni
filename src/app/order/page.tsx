@@ -15,15 +15,31 @@ import { BellStickerPreview } from "@/components/brand/bell-sticker-preview";
 import { Button } from "@/components/ui/button";
 import { LibyaPhoneInput } from "@/components/ui/libya-phone-input";
 import { SmartOtpModal } from "@/components/auth/smart-otp-modal";
+import {
+  PAYMENT_METHODS,
+  isExternalPaymentProviderConfigured,
+  type PaymentMethodId,
+} from "@/lib/payments";
+import {
+  SUBSCRIPTION_PLANS,
+  type SubscriptionPlanId,
+} from "@/lib/subscription-rules";
 import { cn, formatFullLibyaE164 } from "@/lib/utils";
 
-const TIERS = [
-  { id: "basic", name: "الباقة الأساسية", price: 50, badge: "واتساب فقط • 50 د.ل" },
+const ORDER_PLANS = [
   {
-    id: "nabbihni",
-    name: "باقة نَبِّهْنِي",
-    price: 100,
-    badge: "الأكثر طلباً • SMS + واتساب + نَبِّهْنِي",
+    id: "monthly" as const,
+    name: SUBSCRIPTION_PLANS.monthly.nameAr,
+    price: SUBSCRIPTION_PLANS.monthly.priceLyd,
+    durationDays: SUBSCRIPTION_PLANS.monthly.durationDays,
+    badge: "30 يوماً • تجديد يدوي بدون تجديد تلقائي",
+  },
+  {
+    id: "yearly" as const,
+    name: SUBSCRIPTION_PLANS.yearly.nameAr,
+    price: SUBSCRIPTION_PLANS.yearly.priceLyd,
+    durationDays: SUBSCRIPTION_PLANS.yearly.durationDays,
+    badge: "365 يوماً • الأوفر سنوياً • بدون استرجاع",
   },
 ];
 
@@ -55,8 +71,11 @@ function getLibyaPhoneValidationError(digits: string): string | null {
 }
 
 export default function OrderPage() {
-  const [selectedTier, setSelectedTier] = React.useState("nabbihni");
-  const [paymentMethod, setPaymentMethod] = React.useState<"cod" | "online">("cod");
+  const [selectedPlan, setSelectedPlan] = React.useState<"monthly" | "yearly">(
+    "yearly"
+  );
+  const [paymentMethod, setPaymentMethod] =
+    React.useState<PaymentMethodId>("cash");
   const [quantity, setQuantity] = React.useState(1);
   const [fullName, setFullName] = React.useState("");
   const [phoneDigits, setPhoneDigits] = React.useState("");
@@ -65,6 +84,21 @@ export default function OrderPage() {
   const [city, setCity] = React.useState("طرابلس");
   const [address, setAddress] = React.useState("");
 
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const rawPlan = String(
+      params.get("plan") || params.get("tier") || ""
+    )
+      .trim()
+      .toLowerCase();
+    if (rawPlan === "monthly" || rawPlan === "basic") {
+      setSelectedPlan("monthly");
+    } else if (rawPlan === "yearly" || rawPlan === "nabbihni") {
+      setSelectedPlan("yearly");
+    }
+  }, []);
+
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [otpModalOpen, setOtpModalOpen] = React.useState(false);
   const [phoneForOtp, setPhoneForOtp] = React.useState("");
@@ -72,7 +106,8 @@ export default function OrderPage() {
     stickerCode: string;
     stickerCodes: string[];
     packageName: string;
-    paymentMethod: "online" | "cod";
+    durationDays: number;
+    paymentMethod: PaymentMethodId;
     expiresAt: string;
     totalLyd: number;
     city: string;
@@ -81,10 +116,12 @@ export default function OrderPage() {
   } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
-  const activeTierObj =
-    TIERS.find((t) => t.id === selectedTier) || TIERS[1];
-  const shippingCost = quantity >= 2 ? 0 : 15;
-  const totalLyd = activeTierObj.price * quantity + shippingCost;
+  const activePlanObj =
+    ORDER_PLANS.find((t) => t.id === selectedPlan) || ORDER_PLANS[1];
+  const totalLyd = activePlanObj.price * quantity;
+  const isCashMethod = paymentMethod === "cash";
+  const isSelectedExternalReady =
+    isCashMethod || isExternalPaymentProviderConfigured(paymentMethod);
 
   const handlePhoneChange = (digits: string) => {
     setPhoneDigits(digits);
@@ -116,6 +153,13 @@ export default function OrderPage() {
       return;
     }
 
+    if (!isSelectedExternalReady) {
+      setError(
+        "وسيلة الدفع المختارة قيد الربط مع شركة الدفع المعتمدة ولم تُفعّل بعد. يمكنك حالياً إتمام الطلب باختيار «الدفع نقداً (كاش)»."
+      );
+      return;
+    }
+
     if (!fullName.trim() || !address.trim()) {
       setError("يرجى تعبئة الاسم الكامل وعنوان التوصيل.");
       return;
@@ -139,8 +183,9 @@ export default function OrderPage() {
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
         body: JSON.stringify({
-          packageType: selectedTier,
-          tier: selectedTier,
+          planType: selectedPlan,
+          packageType: selectedPlan,
+          tier: selectedPlan,
           paymentMethod,
           quantity,
           customerName: fullName.trim(),
@@ -170,10 +215,11 @@ export default function OrderPage() {
       setActivatedOrder({
         stickerCode: data.stickerCode,
         stickerCodes: codes,
-        packageName: data.packageName || activeTierObj.name,
-        paymentMethod: data.paymentMethod === "online" ? "online" : "cod",
+        packageName: data.packageName || activePlanObj.name,
+        durationDays: Number(data.durationDays || activePlanObj.durationDays),
+        paymentMethod,
         expiresAt: data.subscriptionExpiresAt || "",
-        totalLyd,
+        totalLyd: Number(data.totalLyd ?? totalLyd),
         city,
         address: address.trim(),
         quantity,
@@ -208,18 +254,18 @@ export default function OrderPage() {
               <CheckCircle2 className="h-9 w-9" />
             </div>
             <h1 className="mt-4 text-2xl font-bold text-foreground">
-              {activatedOrder.paymentMethod === "online"
+              {activatedOrder.paymentMethod !== "cash"
                 ? "تم الشراء وتفعيل ملصقك بنجاح"
-                : "تم الشراء واستلام طلبك بنجاح"}
+                : "تم استلام طلبك بنجاح"}
             </h1>
             <p className="mt-2 text-sm text-muted-foreground">
-              {activatedOrder.paymentMethod === "online" ? (
+              {activatedOrder.paymentMethod !== "cash" ? (
                 <>
                   تم تفعيل {activatedOrder.stickerCodes.length > 1 ? "ملصقاتك" : "ملصقك"} بنجاح وهي جاهزة للربط. عند استلام الملصق، امسح رمز QR أو اضغط على «تفعيل وربط ملصق جديد» لربطه برقم هاتف المالك وبيانات السيارة.
                 </>
               ) : (
                 <>
-                  تم تسجيل طلبك بحالة <strong className="text-foreground">بانتظار التوصيل</strong> إلى{" "}
+                  تم تسجيل طلبك بحالة <strong className="text-foreground">بانتظار التوصيل وتأكيد الكاش</strong> إلى{" "}
                   <strong className="text-foreground">{activatedOrder.city}</strong>، وسيتم التواصل معك عبر الواتساب لتأكيد موعد التسليم.
                 </>
               )}
@@ -227,10 +273,10 @@ export default function OrderPage() {
             <div className="mt-4 space-y-2.5">
               <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 text-emerald-800">
                 <p className="text-xs font-bold">
-                  {activatedOrder.paymentMethod === "online"
+                  {activatedOrder.paymentMethod !== "cash"
                     ? activatedOrder.stickerCodes.length > 1
                       ? `أكواد الملصقات المفعّلة والجاهزة للربط (${activatedOrder.stickerCodes.length}):`
-                      : "كود الملصق المفعّل والجاهز للربط (365 يوماً):"
+                      : `كود الملصق المفعّل والجاهز للربط (${activatedOrder.durationDays} يوماً):`
                     : activatedOrder.stickerCodes.length > 1
                       ? `أكواد الملصقات المحجوزة لطلبك (${activatedOrder.stickerCodes.length}):`
                       : "كود الملصق المخصص لطلبك:"}
@@ -249,15 +295,14 @@ export default function OrderPage() {
               </div>
               <div className="grid grid-cols-2 gap-2 rounded-2xl border border-border bg-muted/40 p-3 text-xs font-bold text-foreground text-start">
                 <div>
-                  <span className="text-muted-foreground">الباقة:</span>{" "}
+                  <span className="text-muted-foreground">الخطة:</span>{" "}
                   <span>{activatedOrder.packageName}</span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground">طريقة الدفع:</span>{" "}
+                  <span className="text-muted-foreground">وسيلة الدفع:</span>{" "}
                   <span>
-                    {activatedOrder.paymentMethod === "online"
-                      ? "دفع أونلاين"
-                      : "كاش عند الاستلام"}
+                    {PAYMENT_METHODS.find((m) => m.id === activatedOrder.paymentMethod)?.labelAr ||
+                      "الدفع نقداً (كاش)"}
                   </span>
                 </div>
                 <div>
@@ -267,12 +312,12 @@ export default function OrderPage() {
                 <div>
                   <span className="text-muted-foreground">حالة الطلب:</span>{" "}
                   <span>
-                    {activatedOrder.paymentMethod === "online"
+                    {activatedOrder.paymentMethod !== "cash"
                       ? "مفعّل وجاهز للربط"
                       : "بانتظار التوصيل"}
                   </span>
                 </div>
-                {activatedOrder.paymentMethod === "cod" && (
+                {activatedOrder.paymentMethod === "cash" && (
                   <div className="col-span-2">
                     <span className="text-muted-foreground">العنوان:</span>{" "}
                     <span>
@@ -292,7 +337,7 @@ export default function OrderPage() {
             </div>
 
             <div className="mt-6 flex flex-col gap-2.5">
-              {activatedOrder.paymentMethod === "online" ? (
+              {activatedOrder.paymentMethod !== "cash" ? (
                 <>
                   <Button asChild size="lg" className="w-full rounded-2xl">
                     <Link
@@ -341,26 +386,26 @@ export default function OrderPage() {
             >
               <div>
                 <span className="rounded-full bg-secondary px-3 py-1 text-xs font-bold text-primary">
-                  الدفع كاش عند الاستلام أو أونلاين في جميع مدن ليبيا
+                  اشتراك شهري (10 د.ل) أو سنوي (99 د.ل) — تجديد يدوي بدون استرجاع
                 </span>
                 <h1 className="mt-2.5 text-2xl font-bold text-foreground">
                   اطلب ملصق «بَلِّغْنِي | BALAGHNI»
                 </h1>
               </div>
 
-              {/* 1. اختيار الباقة */}
+              {/* 1. اختيار خطة الاشتراك */}
               <div className="space-y-2.5">
                 <label className="block text-sm font-bold text-foreground">
-                  1. اختر الباقة السنوية
+                  1. اختر خطة الاشتراك
                 </label>
                 <div className="grid gap-2.5">
-                  {TIERS.map((t) => {
-                    const active = selectedTier === t.id;
+                  {ORDER_PLANS.map((t) => {
+                    const active = selectedPlan === t.id;
                     return (
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => setSelectedTier(t.id)}
+                        onClick={() => setSelectedPlan(t.id as "monthly" | "yearly")}
                         className={cn(
                           "flex items-center justify-between rounded-2xl border p-4 text-start transition",
                           active
@@ -389,7 +434,7 @@ export default function OrderPage() {
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <label className="text-sm font-bold text-foreground">
-                    2. عدد الملصقات (شحن مجاني عند طلب ملصقين أو أكثر)
+                    2. عدد الملصقات
                   </label>
                 </div>
                 <div className="grid grid-cols-3 gap-2.5">
@@ -408,8 +453,8 @@ export default function OrderPage() {
                       {num === 1
                         ? "ملصق واحد"
                         : num === 2
-                        ? "ملصقان (شحن مجاني)"
-                        : "3 ملصقات (شحن مجاني)"}
+                        ? "ملصقان"
+                        : "3 ملصقات"}
                     </button>
                   ))}
                 </div>
@@ -502,49 +547,66 @@ export default function OrderPage() {
                 </p>
               )}
 
-              {/* 4. اختيار طريقة الدفع */}
+              {/* 4. اختيار وسيلة الدفع */}
               <div className="space-y-2.5">
                 <label className="block text-sm font-bold text-foreground">
-                  4. اختر طريقة الدفع
+                  4. اختر وسيلة الدفع (قائمة قابلة للتوسع)
                 </label>
                 <div className="grid gap-2.5 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod("cod")}
-                    className={cn(
-                      "rounded-2xl border p-3.5 text-start transition-all",
-                      paymentMethod === "cod"
-                        ? "border-2 border-primary bg-secondary/70 text-primary shadow-sm"
-                        : "border-border bg-white text-foreground hover:border-primary/30"
-                    )}
-                  >
-                    <p className="text-xs font-black">الدفع كاش عند الاستلام (توصيل)</p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      الدفع نقداً عند استلام الملصق — حالة الطلب: بانتظار التوصيل
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod("online")}
-                    className={cn(
-                      "rounded-2xl border p-3.5 text-start transition-all",
-                      paymentMethod === "online"
-                        ? "border-2 border-primary bg-secondary/70 text-primary shadow-sm"
-                        : "border-border bg-white text-foreground hover:border-primary/30"
-                    )}
-                  >
-                    <p className="text-xs font-black">الدفع أونلاين فوري</p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      تفعيل فوري للملصق (الوضع المؤقت لحين ربط بوابة الدفع)
-                    </p>
-                  </button>
+                  {PAYMENT_METHODS.map((method) => {
+                    const active = paymentMethod === method.id;
+                    const ready =
+                      method.id === "cash" ||
+                      isExternalPaymentProviderConfigured(method.id);
+                    return (
+                      <button
+                        key={method.id}
+                        type="button"
+                        onClick={() => setPaymentMethod(method.id)}
+                        className={cn(
+                          "rounded-2xl border p-3.5 text-start transition-all",
+                          active
+                            ? "border-2 border-primary bg-secondary/70 text-primary shadow-sm"
+                            : "border-border bg-white text-foreground hover:border-primary/30"
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-black">{method.labelAr}</p>
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 text-[10px] font-bold",
+                              ready
+                                ? "bg-emerald-500/15 text-emerald-700"
+                                : "bg-amber-500/15 text-amber-800"
+                            )}
+                          >
+                            {ready ? "متاح" : "قيد الربط مع المزود"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          {method.descriptionAr}
+                        </p>
+                      </button>
+                    );
+                  })}
                 </div>
+                {!isSelectedExternalReady && (
+                  <p className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] font-bold text-amber-900">
+                    هذه الوسيلة مدعومة في بنية المنصة ولكن ربط واجهة شركة الدفع المعتمدة قيد التجهيز ولم يُفعّل بعد. لإتمام الطلب الآن اختر «الدفع نقداً (كاش)».
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-border bg-muted/40 p-3 text-[11px] leading-relaxed text-muted-foreground">
+                • التجديد يدوي بالكامل ولا يوجد تجديد تلقائي. • لا يوجد استرجاع
+                بعد الاشتراك. • عند الانتقال لاحقاً للاشتراك السنوي ينتهي الاشتراك
+                الحالي فوراً وتُفقد الأيام المتبقية دون ترحيل.
               </div>
 
               <Button
                 type="submit"
                 size="xl"
-                disabled={isSubmitting}
+                disabled={isSubmitting || !isSelectedExternalReady}
                 className="w-full rounded-2xl text-base"
               >
                 {isSubmitting ? (
@@ -556,11 +618,12 @@ export default function OrderPage() {
                   <>
                     <BellRing className="h-5 w-5" />
                     <span>
-                      تأكيد الطلب ({totalLyd} د.ل —{" "}
-                      {paymentMethod === "online"
-                        ? "دفع أونلاين"
-                        : "الدفع عند الاستلام"}
-                      )
+                      {isSelectedExternalReady
+                        ? `تأكيد الطلب (${totalLyd} د.ل — ${
+                            PAYMENT_METHODS.find((m) => m.id === paymentMethod)
+                              ?.labelAr || "الدفع نقداً (كاش)"
+                          })`
+                        : "بانتظار ربط مزود الدفع المعتمد لهذه الوسيلة"}
                     </span>
                   </>
                 )}
@@ -577,16 +640,16 @@ export default function OrderPage() {
                 <div className="space-y-2.5 text-sm">
                   <div className="flex justify-between text-white/80">
                     <span>
-                      {activeTierObj.name} × {quantity}
+                      {activePlanObj.name} × {quantity}
                     </span>
                     <span className="font-mono font-bold text-white">
-                      {activeTierObj.price * quantity} د.ل
+                      {totalLyd} د.ل
                     </span>
                   </div>
                   <div className="flex justify-between text-white/80">
-                    <span>التوصيل ({city})</span>
+                    <span>المدة المعتمدة</span>
                     <span className="font-mono font-bold text-emerald-400">
-                      {shippingCost === 0 ? "مجاني" : `${shippingCost} د.ل`}
+                      {activePlanObj.durationDays} يوماً
                     </span>
                   </div>
                   <div className="flex justify-between border-t border-white/10 pt-3 text-base font-bold text-white">
@@ -601,14 +664,15 @@ export default function OrderPage() {
                   <div className="flex items-center gap-1.5 rounded-xl bg-white/5 p-2.5">
                     <Truck className="h-4 w-4 text-primary-accent shrink-0" />
                     <span>
-                      {paymentMethod === "online"
-                        ? "دفع أونلاين مؤمّن"
-                        : "دفع عند الاستلام"}
+                      {PAYMENT_METHODS.find((m) => m.id === paymentMethod)
+                        ?.labelAr || "الدفع نقداً (كاش)"}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 rounded-xl bg-white/5 p-2.5">
                     <ShieldCheck className="h-4 w-4 text-primary-accent shrink-0" />
-                    <span>اشتراك فعّال 365 يوماً</span>
+                    <span>
+                      {activePlanObj.durationDays} يوماً • تجديد يدوي
+                    </span>
                   </div>
                 </div>
               </div>

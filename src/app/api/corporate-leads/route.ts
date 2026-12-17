@@ -11,7 +11,10 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const companyName = String(body.companyName || "").trim();
     const city = String(body.city || "").trim();
-    const fleetCount = Number(body.fleetCount || 10);
+    const fleetCount =
+      body.fleetCount === undefined || body.fleetCount === null || body.fleetCount === ""
+        ? 10
+        : Number(body.fleetCount);
     const selectedFeatures = Array.isArray(body.selectedFeatures)
       ? body.selectedFeatures.map((f: unknown) => String(f))
       : [];
@@ -24,7 +27,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (fleetCount < 10) {
+    if (!Number.isFinite(fleetCount) || fleetCount < 10) {
       return NextResponse.json(
         { ok: false, error: "الحد الأدنى لباقة إيليت للشركات هو 10 سيارات." },
         { status: 400 }

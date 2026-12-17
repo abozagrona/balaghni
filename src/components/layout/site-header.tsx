@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Menu,
   X,
@@ -26,6 +26,7 @@ import {
 
 export function SiteHeader() {
   const router = useRouter();
+  const pathname = usePathname();
   const { session, isLoggedIn, isMounted, logout } = useOwnerSession();
 
   const [mobileOpen, setMobileOpen] = React.useState(false);
@@ -62,7 +63,7 @@ export function SiteHeader() {
   React.useEffect(() => {
     setDropdownOpen(false);
     setMobileOpen(false);
-  }, []);
+  }, [pathname]);
 
   // التحقق من حالة تفعيل البصمة (Passkey) لحساب المالك النشط
   React.useEffect(() => {

@@ -219,7 +219,7 @@ export function InteractiveScenariosSection() {
               {/* تذييل البطاقة */}
               <div className="flex items-center justify-between rounded-2xl bg-white/5 px-4 py-2.5 text-xs text-white/75">
                 <span>يصل الإشعار عبر واتساب + SMS معاً</span>
-                <span className="font-mono font-bold text-primary">
+                <span dir="ltr" className="font-mono font-bold text-primary">
                   +218 •••••••
                 </span>
               </div>

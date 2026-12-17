@@ -30,10 +30,12 @@ import {
   listVendors,
   recordGiftStickersImportAuditLog,
   recordLifecycleWipeAuditLog,
+  resetVendorPin,
   settleVendorMonth,
   syncCodOrderToTreasury,
   wipeAllOldData,
 } from "@/lib/lifecycle-service";
+import { getSubscriptionDurationDays } from "@/lib/subscription-rules";
 import type { PackageFeatures } from "@/lib/packages";
 
 function normalizeCodeArray(input: unknown): string[] {
@@ -48,12 +50,16 @@ function normalizeCodeArray(input: unknown): string[] {
 
 async function getAdminAuth(
   req: NextRequest,
+  action: string = "status",
   bodySessionToken?: unknown
 ): Promise<{
   authorized: boolean;
   isSuperAdmin: boolean;
+  permissions: string[];
   adminId: string;
   adminName: string;
+  error?: string;
+  statusCode: 401 | 403;
 }> {
   const authHeader = req.headers.get("authorization") || "";
   const bearer = authHeader.toLowerCase().startsWith("bearer ")
@@ -68,25 +74,31 @@ async function getAdminAuth(
     return {
       authorized: false,
       isSuperAdmin: false,
+      permissions: [],
       adminId: "unknown_admin",
       adminName: "مشرف النظام",
+      statusCode: 401,
     };
   }
-  const check = await verifyAdminActionPermission(token, "status");
+  const check = await verifyAdminActionPermission(token, action);
   return {
     authorized: check.authorized && Boolean(check.profile),
     isSuperAdmin:
-      check.authorized && check.profile?.role === "SUPER_ADMIN",
+      check.profile?.role === "SUPER_ADMIN",
+    permissions: check.profile?.permissions || [],
     adminId: check.profile?.id || check.profile?.phone || "unknown_admin",
     adminName: check.profile?.fullName || check.profile?.phone || "مشرف النظام",
+    error: check.error,
+    statusCode: check.profile ? 403 : 401,
   };
 }
 
 export async function GET(req: NextRequest) {
-  const auth = await getAdminAuth(req);
+  const auth = await getAdminAuth(req, "status");
   if (!auth.authorized) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
+  const canIssueGifts = auth.isSuperAdmin || auth.permissions.includes("issue_gifts");
 
   const [
     vendors,
@@ -102,7 +114,7 @@ export async function GET(req: NextRequest) {
     listUnassignedPaidOrders(),
     listAllOrders(),
     listAvailableStickers(),
-    auth.isSuperAdmin ? listGiftStickersSummary() : Promise.resolve(null),
+    canIssueGifts ? listGiftStickersSummary() : Promise.resolve(null),
     getSalesAndTreasurySummary(),
   ]);
 
@@ -128,12 +140,61 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const auth = await getAdminAuth(req, body.sessionToken);
-    if (!auth.authorized) {
-      return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+    const action = String(body.action || "");
+    const sessionCheck = await getAdminAuth(req, "status", body.sessionToken);
+    if (!sessionCheck.authorized) {
+      return NextResponse.json(
+        { ok: false, error: sessionCheck.error || "Unauthorized" },
+        { status: sessionCheck.statusCode }
+      );
     }
 
-    const action = String(body.action || "");
+    // تسجيل محاولات المسح الشامل أو استيراد الهدايا غير المصرح بها قبل الرفض
+    if (action === "wipe_all_old_data" && !sessionCheck.isSuperAdmin) {
+      await recordLifecycleWipeAuditLog({
+        adminId: sessionCheck.adminId,
+        adminName: sessionCheck.adminName,
+        actionType: "LIFECYCLE_WIPE_BLOCKED",
+        outcome: "blocked",
+        attemptType: "unauthorized_role",
+        reason: "non_super_admin",
+      });
+      return NextResponse.json(
+        { ok: false, error: "عملية مسح البيانات مقتصرة على مدير النظام الرئيسي فقط." },
+        { status: 403 }
+      );
+    }
+
+    const canIssueGifts =
+      sessionCheck.isSuperAdmin ||
+      sessionCheck.permissions.includes("issue_gifts");
+    if (action === "import_gift_stickers" && !canIssueGifts) {
+      const requestedCodes = normalizeCodeArray(body.codes);
+      await recordGiftStickersImportAuditLog({
+        adminId: sessionCheck.adminId,
+        adminName: sessionCheck.adminName,
+        actionType: "GIFT_STICKERS_IMPORT_BLOCKED",
+        outcome: "blocked",
+        importedCount: 0,
+        requestedCount: requestedCodes.length,
+        reason: "missing_issue_gifts_permission",
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "إصدار واستيراد الهدايا يتطلب موافقة وصلاحية صريحة من المالك (issue_gifts).",
+        },
+        { status: 403 }
+      );
+    }
+
+    const auth = await getAdminAuth(req, action || "status", body.sessionToken);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { ok: false, error: auth.error || "Forbidden" },
+        { status: auth.statusCode }
+      );
+    }
 
     // حماية موزّعة بوضع fail_closed لعمليات POST التشغيلية (60 عملية لكل 10 دقائق لكل مشرف+IP)
     // بينما تحتفظ عملية wipe_all_old_data بقفلها الخاص الأشد صرامة (1 لكل 10 دقائق + حظر بيئي)
@@ -315,7 +376,15 @@ export async function POST(req: NextRequest) {
         city: String(body.city || "طرابلس"),
         pin: body.pin ? String(body.pin) : undefined,
       });
-      return NextResponse.json(res);
+      return NextResponse.json(res, { status: res.ok ? 200 : 400 });
+    }
+
+    if (action === "reset_vendor_pin") {
+      const res = await resetVendorPin(
+        String(body.vendorId || ""),
+        String(body.newPin || "")
+      );
+      return NextResponse.json(res, { status: res.ok ? 200 : 400 });
     }
 
     if (action === "assign_vendor_stickers") {
@@ -334,21 +403,6 @@ export async function POST(req: NextRequest) {
 
     if (action === "import_gift_stickers") {
       const codes = normalizeCodeArray(body.codes);
-      if (!auth.isSuperAdmin) {
-        await recordGiftStickersImportAuditLog({
-          adminId: auth.adminId,
-          adminName: auth.adminName,
-          actionType: "GIFT_STICKERS_IMPORT_BLOCKED",
-          outcome: "blocked",
-          importedCount: 0,
-          requestedCount: codes.length,
-          reason: "non_super_admin",
-        });
-        return NextResponse.json(
-          { ok: false, error: "هذا القسم حصري لمدير النظام الرئيسي فقط." },
-          { status: 403 }
-        );
-      }
       const res = await importGiftStickers(codes, {
         adminId: auth.adminId,
         adminName: auth.adminName,
@@ -397,8 +451,11 @@ export async function POST(req: NextRequest) {
       const startIso = body.startIso
         ? new Date(String(body.startIso)).toISOString()
         : new Date().toISOString();
+      const durationDays = getSubscriptionDurationDays(
+        body.planType === "monthly" ? "monthly" : "yearly"
+      );
       const expDate = new Date(startIso);
-      expDate.setUTCDate(expDate.getUTCDate() + 365);
+      expDate.setUTCDate(expDate.getUTCDate() + durationDays);
       const expiresIso = expDate.toISOString();
 
       await supabaseAdmin

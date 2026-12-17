@@ -28,10 +28,10 @@ export default function SmartOtpVerifyPage() {
   const [authState, setAuthState] = React.useState<"checking" | "authorized" | "unauthorized">("checking");
 
   React.useEffect(() => {
-    fetch("/api/admin?mode=session")
+    fetch("/api/admin", { cache: "no-store", credentials: "same-origin" })
       .then((res) => res.json())
       .then((data) => {
-        if (data?.ok && data?.admin?.role === "super_admin") {
+        if (data?.ok && data?.adminProfile?.role === "SUPER_ADMIN") {
           setAuthState("authorized");
         } else {
           setAuthState("unauthorized");

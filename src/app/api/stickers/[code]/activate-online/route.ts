@@ -5,6 +5,15 @@ import {
   redeemGiftSticker,
 } from "@/lib/lifecycle-service";
 import { normalizePackageType } from "@/lib/packages";
+import {
+  normalizePaymentMethod,
+  verifyExternalPaymentConfirmation,
+} from "@/lib/payments";
+import {
+  getSubscriptionDurationDays,
+  getSubscriptionPriceLyd,
+  normalizeSubscriptionPlan,
+} from "@/lib/subscription-rules";
 import { formatBalaghniTagCode, formatFullLibyaE164 } from "@/lib/utils";
 import {
   verifyAndConsumeOtpProof,
@@ -145,24 +154,47 @@ export async function POST(
       return response;
     }
 
-    const packageType = normalizePackageType(body.packageType);
-    if (packageType !== "basic" && packageType !== "nabbihni") {
+    const subscriptionPlan = normalizeSubscriptionPlan(
+      body.planType || body.packageType
+    );
+    const expectedPriceLyd = getSubscriptionPriceLyd(subscriptionPlan);
+    const durationDays = getSubscriptionDurationDays(subscriptionPlan);
+    const paymentMethod = normalizePaymentMethod(body.paymentMethod || "bank_card");
+    const paymentCheck = await verifyExternalPaymentConfirmation({
+      methodId: paymentMethod,
+      paymentReference: body.paymentReference ? String(body.paymentReference) : null,
+      expectedAmountLyd: expectedPriceLyd,
+    });
+    if (!paymentCheck.confirmed) {
       return NextResponse.json(
-        { ok: false, error: "يرجى اختيار الباقة الأساسية أو باقة نَبِّهْنِي." },
-        { status: 400 }
+        {
+          ok: false,
+          paymentProviderPending: paymentCheck.code === "PAYMENT_PROVIDER_PENDING",
+          paymentMethod,
+          error:
+            paymentCheck.error ||
+            "تعذر تأكيد الدفع الإلكتروني؛ لا يمكن تفعيل الاشتراك قبل ربط وتأكيد شركة الدفع المعتمدة.",
+        },
+        {
+          status: paymentCheck.code === "PAYMENT_PROVIDER_PENDING" ? 501 : 402,
+        }
       );
     }
 
+    const packageType = subscriptionPlan === "monthly" ? "monthly" : "yearly";
     const allowExpiredRenewal = Boolean(body.allowExpiredRenewal);
+    const switchToYearly = Boolean(body.switchToYearly || mode === "switch_yearly");
     const res = await activateStickerAtomic({
       code: normalizedCode,
+      planType: subscriptionPlan,
       packageType,
       ownerPhone: formattedPhone,
       ownerName,
       vehicleInfo,
       activationSource: "online",
-      durationDays: 365,
+      durationDays: switchToYearly ? 365 : durationDays,
       allowExpiredRenewal,
+      switchToYearly,
     });
 
     if (!res.ok) {

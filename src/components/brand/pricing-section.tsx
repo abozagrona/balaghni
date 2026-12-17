@@ -95,7 +95,7 @@ export function PricingSection() {
     }
   };
 
-  const orderedPackages = [PACKAGES.basic, PACKAGES.nabbihni, PACKAGES.elite];
+  const orderedPackages = [PACKAGES.monthly, PACKAGES.yearly, PACKAGES.elite];
 
   return (
     <section
@@ -105,14 +105,14 @@ export function PricingSection() {
       <div className="shell">
         <div className="mx-auto max-w-2xl text-center">
           <span className="inline-block rounded-full bg-secondary px-3.5 py-1 text-xs font-bold text-primary">
-            باقات وخطط بَلِّغْنِي
+            خطط الاشتراك في بَلِّغْنِي
           </span>
           <h2 className="mt-3 text-2xl font-black tracking-tight text-foreground sm:text-3xl">
-            اختر الباقة المناسبة لسيارتك أو أسطولك
+            اختر خطة الاشتراك المناسبة لسيارتك أو أسطولك
           </h2>
           <p className="mt-3 text-sm leading-relaxed text-muted-foreground sm:text-base">
-            حماية فورية لخصوصية رقمك مع تغطية واتساب وSMS وتذكيرات «نَبِّهْنِي»
-            الذكية — باشتراك سنوي واضح أو تسعير مخصص للشركات.
+            اشتراك شهري (10 د.ل / 30 يوماً) أو اشتراك سنوي (99 د.ل / 365 يوماً) —
+            تجديد يدوي بدون تجديد تلقائي، وبدون استرجاع بعد الاشتراك.
           </p>
         </div>
 
@@ -199,7 +199,7 @@ export function PricingSection() {
                   size="lg"
                   className="mt-7 w-full rounded-xl"
                 >
-                  <Link href={`/order?tier=${tier.id}`}>
+                  <Link href={`/order?plan=${tier.id}`}>
                     <span>{tier.ctaLabel}</span>
                     <ArrowLeft className="h-4 w-4" />
                   </Link>
@@ -207,6 +207,13 @@ export function PricingSection() {
               )}
             </div>
           ))}
+        </div>
+
+        <div className="mt-6 rounded-2xl border border-border bg-background/70 px-4 py-3 text-center text-xs font-semibold text-muted-foreground">
+          التجديد يدوي بالكامل ولا يوجد تجديد تلقائي • لا يوجد استرجاع بعد
+          الاشتراك • عند الانتقال للاشتراك السنوي ينتهي الاشتراك الحالي فوراً دون
+          ترحيل للأيام المتبقية • وسائل الدفع: نقداً، بطاقات مصرفية، تحويل مصرفي،
+          وخدمات دفع أخرى.
         </div>
       </div>
 

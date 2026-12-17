@@ -265,7 +265,6 @@ export async function POST(request: NextRequest) {
     const result = await savePasskeyCredentialForTag({
       tagCode,
       passkeyCredentialId: regVerify.encodedRecord,
-      ownerPhone: ownerPhone || undefined,
     });
 
     if (!result.ok) {

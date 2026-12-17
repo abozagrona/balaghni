@@ -52,7 +52,7 @@ export async function POST(req: NextRequest) {
       return res;
     }
 
-    const activeCheck = await verifyAdminActionPermission(token, "status");
+    const activeCheck = await verifyAdminActionPermission(token, "ai_office");
     if (!activeCheck.authorized || !activeCheck.profile) {
       return NextResponse.json(
         {

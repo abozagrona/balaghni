@@ -2,9 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
+  hashAdminPinScrypt,
   isLocalJsonStoreAllowedInCurrentEnv,
   supabaseAdmin,
   syncTagActivationToLocalStore,
+  verifyAdminPinHash,
 } from "@/lib/supabase/client";
 import {
   sendWhatsappAlertMessage,
@@ -14,6 +16,7 @@ import {
   getAdminWhatsappNumber,
   getDefaultFeaturesForPackage,
   getPackageConfig,
+  getPackageDurationDays,
   getPackagePriceLyd,
   NABBIHNI_FEATURES,
   normalizePackageType,
@@ -22,50 +25,15 @@ import {
   type PackageType,
   type PlanType,
 } from "@/lib/packages";
-import { formatBalaghniTagCode } from "@/lib/utils";
-
-let schemaMigrationPromise: Promise<void> | null = null;
+import {
+  computeImmediateSwitchToYearly,
+  normalizeSubscriptionPlan,
+} from "@/lib/subscription-rules";
+import { formatBalaghniTagCode, formatFullLibyaE164 } from "@/lib/utils";
 
 export async function ensurePlanSchemaAndFixTag(): Promise<void> {
-  if (schemaMigrationPromise) return schemaMigrationPromise;
-  schemaMigrationPromise = (async () => {
-    try {
-      await supabaseAdmin
-        .from("tags")
-        .update({ notification_channel: "WHATSAPP" })
-        .eq("tag_code", "LY-Y8D8-J4XH");
-    } catch {
-      // ignore
-    }
-    try {
-      await supabaseAdmin
-        .from("tags")
-        .update({
-          plan_type: "basic",
-          package_type: "basic",
-          notification_channel: "WHATSAPP",
-        })
-        .eq("tag_code", "LY-Y8D8-J4XH");
-    } catch {
-      // ignore if extended columns not in cache
-    }
-    try {
-      await supabaseAdmin.from("stickers").upsert(
-        {
-          code: "LY-Y8D8-J4XH",
-          status: "active",
-          plan_type: "basic",
-          package_type: "basic",
-          features: getDefaultFeaturesForPackage("basic"),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "code" }
-      );
-    } catch {
-      // ignore
-    }
-  })();
-  return schemaMigrationPromise;
+  // تم إيقاف التعديل التلقائي الثابت على الملصقات عند بدء التشغيل للحفاظ على سلامة البيانات
+  return;
 }
 
 export type StickerStatus = "unactivated" | "gift_ready" | "active" | "expired";
@@ -158,7 +126,7 @@ export interface OrderRecord {
   packageType: PackageType;
   quantity: number;
   totalLyd: number;
-  paymentMethod: "online" | "cod";
+  paymentMethod: "cash" | "cod" | "bank_card" | "bank_transfer" | "other_service" | "online";
   paymentStatus: string;
   assignedTagCode?: string | null;
   status: string;
@@ -367,7 +335,8 @@ export async function getStickerLifecycle(
         notificationChannel: tag.notification_channel ? String(tag.notification_channel) : null,
         defaultPlan: "basic",
       });
-      const defaultDurationDays = planType === "gift" ? 30 : 365;
+      const defaultDurationDays =
+        planType === "gift" || planType === "monthly" ? 30 : 365;
       const startsAt = tag.subscription_starts_at
         ? String(tag.subscription_starts_at)
         : tag.activated_at
@@ -450,6 +419,8 @@ async function syncTagActivationRecord(params: {
         subscription_expires_at: params.expiresAt,
         activation_source: params.activationSource,
         activated_at: params.startsAt,
+        last_sub_reminder_stage: null,
+        last_sub_reminder_sent_at: null,
       })
       .eq("tag_code", params.code);
     if (error) {
@@ -529,6 +500,7 @@ export async function activateStickerAtomic(params: {
   durationDays?: number;
   companyAccountId?: string | null;
   allowExpiredRenewal?: boolean;
+  switchToYearly?: boolean;
   skipOrderInsert?: boolean;
 }): Promise<{
   ok: boolean;
@@ -539,30 +511,46 @@ export async function activateStickerAtomic(params: {
 }> {
   await ensurePlanSchemaAndFixTag();
   const code = formatBalaghniTagCode(params.code);
-  const planType: PlanType =
-    params.planType ||
-    resolvePlanType({
-      packageType: params.packageType,
-      activationSource: params.activationSource,
-    });
+  const resolvedPlan: PlanType = params.switchToYearly
+    ? "yearly"
+    : params.planType ||
+      resolvePlanType({
+        packageType: params.packageType,
+        activationSource: params.activationSource,
+      });
+  const planType: PlanType = resolvedPlan;
   const pkg: PackageType =
-    planType === "basic" ? "basic" : normalizePackageType(params.packageType);
+    planType === "basic"
+      ? "basic"
+      : planType === "monthly"
+      ? "monthly"
+      : planType === "yearly"
+      ? "yearly"
+      : normalizePackageType(params.packageType);
   const features =
     params.customFeatures || getDefaultFeaturesForPackage(planType);
   const startsAt = new Date().toISOString();
-  const expiresAt = addDaysIso(
-    startsAt,
-    params.durationDays ?? (planType === "gift" ? 30 : 365)
-  );
-  // حماية أمنية: منع إعادة ربط أو تجديد ملصق مرتبط بمالك سابق لهاتف مختلف غير مصرح به
   const currentSticker = await getStickerLifecycle(code);
+  const switchCalculation = params.switchToYearly
+    ? computeImmediateSwitchToYearly({
+        currentExpiresAt: currentSticker?.subscriptionExpiresAt,
+        nowIso: startsAt,
+      })
+    : null;
+  const defaultDays = getPackageDurationDays(planType);
+  const expiresAt = switchCalculation
+    ? switchCalculation.expiresAt
+    : addDaysIso(startsAt, params.durationDays ?? defaultDays);
+  // حماية أمنية: منع إعادة ربط أو تجديد ملصق مرتبط بمالك سابق لهاتف مختلف غير مصرح به
   const isGiftUpgrade = Boolean(
     currentSticker &&
       (currentSticker.planType === "gift" ||
         currentSticker.activationSource === "gift_promo") &&
       planType !== "gift"
   );
-  const allowedStatuses = isGiftUpgrade
+  const allowedStatuses = params.switchToYearly
+    ? ["unactivated", "gift_ready", "active", "expired"]
+    : isGiftUpgrade
     ? ["unactivated", "gift_ready", "active", "expired"]
     : params.allowExpiredRenewal
     ? ["unactivated", "expired"]
@@ -856,8 +844,23 @@ export async function redeemGiftSticker(params: {
   }
 
   const existing = await getStickerLifecycle(code);
+  if (!existing) {
+    return {
+      ok: false,
+      error: "هذا الكود غير مسجل كملصق هدية معتمد من الإدارة.",
+    };
+  }
+  const isApprovedGiftSticker =
+    existing.status === "gift_ready" ||
+    existing.planType === "gift" ||
+    existing.activationSource === "gift_promo";
+  if (!isApprovedGiftSticker) {
+    return {
+      ok: false,
+      error: "هذا الملصق غير مصرح كملصق هدية مجاني؛ إصدار الهدايا يتم عبر المالك أو المشرف المخوّل فقط.",
+    };
+  }
   if (
-    existing &&
     existing.ownerPhone &&
     existing.ownerPhone.trim() &&
     existing.ownerPhone.trim() !== "-"
@@ -998,7 +1001,8 @@ export async function linkPrepaidSticker(params: {
   const planType = existing.planType || "nabbihni";
   const pkg: PackageType = planType === "basic" ? "basic" : "nabbihni";
   const features = getDefaultFeaturesForPackage(planType);
-  const durationDays = planType === "gift" ? 30 : 365;
+  const durationDays =
+    planType === "gift" || planType === "monthly" ? 30 : 365;
   const startsAt = existing.subscriptionStartsAt || nowIso;
   const expiresAt =
     existing.subscriptionExpiresAt || addDaysIso(startsAt, durationDays);
@@ -1199,20 +1203,32 @@ export async function createVendor(params: {
   city: string;
   pin?: string;
 }): Promise<{ ok: boolean; vendor?: VendorRecord; error?: string }> {
+  const cleanName = String(params.name || "").trim();
+  if (!cleanName) {
+    return { ok: false, error: "اسم التاجر / المورد مطلوب." };
+  }
+  const formattedPhone = formatFullLibyaE164(String(params.phone || "").trim());
+  if (!formattedPhone) {
+    return {
+      ok: false,
+      error: "رقم هاتف التاجر/المورد الليبي إلزامي منذ بداية التسجيل.",
+    };
+  }
+  const cleanCity = String(params.city || "").trim() || "طرابلس";
   const nowIso = new Date().toISOString();
   const generatedPin = params.pin && params.pin.trim()
     ? params.pin.trim()
     : String(crypto.randomInt(100000, 1000000));
-  const pinHash = hashPinSimple(generatedPin);
+  const pinHash = hashAdminPinScrypt(generatedPin);
   let id = `vnd_${Date.now().toString(36)}`;
 
   try {
     const { data, error } = await supabaseAdmin
       .from("vendors")
       .insert({
-        name: params.name.trim(),
-        phone: params.phone.trim(),
-        city: params.city.trim(),
+        name: cleanName,
+        phone: formattedPhone,
+        city: cleanCity,
         pin_hash: pinHash,
         is_active: true,
       })
@@ -1225,9 +1241,9 @@ export async function createVendor(params: {
 
   const vendor: VendorRecord = {
     id,
-    name: params.name.trim(),
-    phone: params.phone.trim(),
-    city: params.city.trim(),
+    name: cleanName,
+    phone: formattedPhone,
+    city: cleanCity,
     pinHash,
     isActive: true,
     createdAt: nowIso,
@@ -1238,19 +1254,62 @@ export async function createVendor(params: {
   return { ok: true, vendor };
 }
 
+export async function resetVendorPin(
+  vendorId: string,
+  newPin: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanVendorId = String(vendorId || "").trim();
+  const cleanPin = String(newPin || "").trim();
+  if (!cleanVendorId || !cleanPin) {
+    return { ok: false, error: "معرّف التاجر ورمز الدخول الجديد مطلوبان." };
+  }
+  const newPinHash = hashAdminPinScrypt(cleanPin);
+  try {
+    await supabaseAdmin
+      .from("vendors")
+      .update({ pin_hash: newPinHash })
+      .eq("id", cleanVendorId);
+  } catch {
+    // ignore fallback
+  }
+  const store = loadStore();
+  let found = false;
+  store.vendors = store.vendors.map((v) => {
+    if (v.id === cleanVendorId) {
+      found = true;
+      return { ...v, pinHash: newPinHash };
+    }
+    return v;
+  });
+  if (found) saveStore(store);
+  return { ok: true };
+}
+
 export async function authenticateVendor(
   phone: string,
   pin: string
 ): Promise<{ ok: boolean; vendor?: VendorRecord; error?: string }> {
-  const cleanDigits = phone.replace(/[^\d]/g, "").slice(-9);
+  const cleanDigits = String(phone || "").replace(/[^\d]/g, "").slice(-9);
+  const cleanPin = String(pin || "").trim();
+  if (cleanDigits.length !== 9) {
+    return { ok: false, error: "يرجى إدخال رقم هاتف تاجر ليبي صحيح." };
+  }
+  if (!cleanPin) {
+    return { ok: false, error: "يرجى إدخال رمز الدخول (PIN)." };
+  }
   const vendors = await listVendors();
-  const match = vendors.find((v) =>
-    v.phone.replace(/[^\d]/g, "").endsWith(cleanDigits)
-  );
+  const match = vendors.find((v) => {
+    const vDigits = String(v.phone || "").replace(/[^\d]/g, "");
+    return vDigits.length >= 9 && vDigits.slice(-9) === cleanDigits;
+  });
   if (!match || !match.isActive) {
     return { ok: false, error: "رقم التاجر غير مسجل أو الحساب غير نشط." };
   }
-  if (match.pinHash && match.pinHash !== hashPinSimple(pin)) {
+  if (!match.pinHash) {
+    return { ok: false, error: "رمز الدخول غير صحيح." };
+  }
+  const pinCheck = verifyAdminPinHash(cleanPin, match.pinHash);
+  if (!pinCheck.valid) {
     return { ok: false, error: "رمز الدخول غير صحيح." };
   }
   return { ok: true, vendor: match };
@@ -1393,6 +1452,7 @@ export async function vendorActivateCashSticker(params: {
   vendorId: string;
   code: string;
   packageType: PackageType;
+  planType?: "monthly" | "yearly";
   customerPhone?: string;
   customerName?: string;
 }): Promise<{ ok: boolean; sticker?: StickerRecord; error?: string }> {
@@ -1404,28 +1464,35 @@ export async function vendorActivateCashSticker(params: {
       error: "هذا الكود غير متاح للتفعيل (قد يكون مفعلاً مسبقاً أو غير موجود).",
     };
   }
-  if (existing.vendorId && existing.vendorId !== params.vendorId) {
+  if (!existing.vendorId || existing.vendorId !== params.vendorId) {
     return {
       ok: false,
-      error: "هذا الملصق غير مدرج ضمن عهدتك الحالية.",
+      error: "هذا الملصق غير مخصص لعهدتك الحالية (المخزون غير المخصص محجوز للإدارة).",
     };
   }
 
+  const effectivePlan = normalizeSubscriptionPlan(
+    params.planType || params.packageType
+  );
+  const effectiveDuration = getPackageDurationDays(effectivePlan);
   const cleanPhone = String(params.customerPhone || "").trim();
   const res = await activateStickerAtomic({
     code,
-    packageType: params.packageType,
+    planType: effectivePlan,
+    packageType: effectivePlan === "monthly" ? "monthly" : "yearly",
     ownerPhone: cleanPhone || "",
     ownerName: params.customerName || "",
     activationSource: "vendor_cash",
     vendorId: params.vendorId,
-    durationDays: 365,
+    durationDays: effectiveDuration,
   });
 
   if (res.ok && cleanPhone) {
+    const durationText =
+      effectiveDuration === 30 ? "لمدة 30 يوماً (اشتراك شهري)" : "لمدة 365 يوماً (اشتراك سنوي)";
     await sendWhatsappAlertMessage(
       cleanPhone,
-      `🎉 تم تفعيل ملصق «بَلِّغْنِي» (${code}) بنجاح لمدة سنة كاملة!\nيرجى الدخول لحسابك على https://www.balaghni.ly/dashboard?tag=${code} لإكمال بيانات سيارتك.`
+      `🎉 تم تفعيل ملصق «بَلِّغْنِي» (${code}) بنجاح ${durationText}!\nيرجى الدخول لحسابك على https://www.balaghni.ly/dashboard?tag=${code} لإكمال بيانات سيارتك.`
     );
   }
 
@@ -1990,7 +2057,7 @@ export async function recordMarketplaceOrder(params: {
   address: string;
   vehicleModel?: string | null;
   totalLyd: number;
-  paymentMethod: "online" | "cod";
+  paymentMethod: "cash" | "cod" | "bank_card" | "bank_transfer" | "other_service" | "online";
   paymentStatus: string;
   assignedTagCode?: string | null;
   status?: string;
@@ -2196,14 +2263,23 @@ export async function listAllOrders(): Promise<OrderRecord[]> {
           : row.subscription_expires_at ||
             existingLocal?.subscriptionExpiresAt ||
             null;
+        const normalizedOrderPkg = normalizePackageType(row.tier || existingLocal?.packageType);
         if (!isPendingOrCancelled && !expiresAt && startsAt) {
-          expiresAt = addDaysIso(String(startsAt), 365);
+          expiresAt = addDaysIso(
+            String(startsAt),
+            getPackageDurationDays(normalizedOrderPkg)
+          );
         }
-        const paymentMethod =
-          String(
-            row.payment_method || existingLocal?.paymentMethod || "cod"
-          ).toLowerCase() === "online"
-            ? "online"
+        const rawPm = String(
+          row.payment_method || existingLocal?.paymentMethod || "cod"
+        ).toLowerCase();
+        const paymentMethod: OrderRecord["paymentMethod"] =
+          rawPm === "online" ||
+          rawPm === "bank_card" ||
+          rawPm === "bank_transfer" ||
+          rawPm === "other_service" ||
+          rawPm === "cash"
+            ? (rawPm as OrderRecord["paymentMethod"])
             : "cod";
         const paymentStatus = String(
           row.payment_status ||
@@ -2460,7 +2536,7 @@ export async function pullAndActivateLockedTag(params: {
   deliveryAddress?: string | null;
   orderId?: string | null;
   excludeCodes?: string[];
-  paymentMethod: "online" | "cod";
+  paymentMethod: "cash" | "cod" | "bank_card" | "bank_transfer" | "other_service" | "online";
   startsAt: string;
   expiresAt: string;
 }): Promise<{ ok: boolean; stickerCode?: string; error?: string }> {
@@ -2803,12 +2879,14 @@ export async function confirmCodOrderDelivery(params: {
   }
 
   const pkgType = normalizePackageType(target.packageType);
-  const planType: PlanType = pkgType === "basic" ? "basic" : "nabbihni";
+  const planType: PlanType =
+    pkgType === "monthly" ? "monthly" : pkgType === "basic" ? "basic" : "yearly";
   const pkgConfig = getPackageConfig(pkgType);
   const features = getDefaultFeaturesForPackage(planType);
   const alertChannel = planType === "basic" ? "WHATSAPP" : "BOTH";
   const startsAt = new Date().toISOString();
-  const expiresAt = addDaysIso(startsAt, 365);
+  const durationDays = getPackageDurationDays(planType);
+  const expiresAt = addDaysIso(startsAt, durationDays);
 
   const store = loadStore();
 
@@ -3198,15 +3276,22 @@ export async function assignOrderToSticker(
     return { ok: false, error: "الطلب غير موجود." };
   }
 
+  const durationDays = getPackageDurationDays(target.packageType);
   const res = await activateStickerAtomic({
     code,
+    planType: normalizeSubscriptionPlan(target.packageType),
     packageType: target.packageType,
     ownerPhone: target.customerPhone,
     ownerName: target.customerName,
     vehicleInfo: target.vehicleModel || undefined,
     activationSource:
-      target.paymentMethod === "online" ? "online" : "cod_delivered",
-    durationDays: 365,
+      target.paymentMethod === "online" ||
+      target.paymentMethod === "bank_card" ||
+      target.paymentMethod === "bank_transfer" ||
+      target.paymentMethod === "other_service"
+        ? "online"
+        : "cod_delivered",
+    durationDays,
   });
   if (!res.ok) {
     return { ok: false, error: res.error || "تعذر تفعيل الملصق المختار." };
@@ -3608,6 +3693,9 @@ export async function recordSaleTransaction(params: {
   createdAt?: string;
 }): Promise<SalesLedgerEntry> {
   const nowIso = params.createdAt || new Date().toISOString();
+  const isCash =
+    params.paymentMethod === "cash" ||
+    String(params.paymentMethod).toLowerCase() === "cod";
   const entry: SalesLedgerEntry = {
     id:
       params.id ||
@@ -3618,8 +3706,8 @@ export async function recordSaleTransaction(params: {
     operationType: params.operationType,
     packageType: params.packageType,
     amountLyd: Number(params.amountLyd || 0),
-    paymentMethod: params.paymentMethod,
-    custodyStatus: params.paymentMethod === "cash" ? "open" : "settled",
+    paymentMethod: params.paymentMethod === "free" ? "free" : isCash ? "cash" : "online",
+    custodyStatus: isCash ? "open" : "settled",
     createdAt: nowIso,
   };
 

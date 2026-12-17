@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Gift,
+  KeyRound,
   LoaderCircle,
   PackageCheck,
   RefreshCw,
@@ -20,6 +21,7 @@ import {
   computeCountdownDays,
   formatSlashDateYmd,
   getPackageConfig,
+  getPackageDurationDays,
   type PackageFeatures,
 } from "@/lib/packages";
 
@@ -27,6 +29,7 @@ interface VendorItem {
   id: string;
   name: string;
   phone: string;
+  city?: string | null;
   isActive: boolean;
   totalCustodyCount?: number;
   activatedByVendorCount?: number;
@@ -96,8 +99,12 @@ interface GiftSummaryState {
 
 export function AdminLifecyclePanel({
   viewMode = "all",
+  isSuperAdmin = false,
+  permissions = [],
 }: {
   viewMode?: "all" | "orders" | "partners" | "gifts" | "treasury";
+  isSuperAdmin?: boolean;
+  permissions?: string[];
 }) {
   const [loading, setLoading] = React.useState(true);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
@@ -168,6 +175,7 @@ export function AdminLifecyclePanel({
   // Vendor creation & assignment
   const [vendorName, setVendorName] = React.useState("");
   const [vendorPhone, setVendorPhone] = React.useState("");
+  const [vendorCity, setVendorCity] = React.useState("");
   const [vendorPin, setVendorPin] = React.useState("");
   const [assignVendorId, setAssignVendorId] = React.useState("");
   const [assignCodesText, setAssignCodesText] = React.useState("");
@@ -203,6 +211,8 @@ export function AdminLifecyclePanel({
     if (typeof window !== "undefined") {
       try {
         const raw =
+          window.sessionStorage.getItem("balaghni_enterprise_admin_session") ||
+          window.localStorage.getItem("balaghni_enterprise_admin_session") ||
           window.sessionStorage.getItem("balaghni_admin_profile_session") ||
           window.localStorage.getItem("balaghni_admin_profile_session");
         if (raw) {
@@ -348,6 +358,7 @@ export function AdminLifecyclePanel({
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             <span>تحديث البيانات</span>
           </Button>
+          {isSuperAdmin && (
           <Button
             type="button"
             variant="outline"
@@ -379,6 +390,7 @@ export function AdminLifecyclePanel({
             <Trash2 className="h-4 w-4" />
             <span>مسح كافة البيانات القديمة</span>
           </Button>
+          )}
         </div>
       </div>
 
@@ -395,16 +407,18 @@ export function AdminLifecyclePanel({
         </div>
       )}
 
-      {/* 0. أداة استيراد ملف أكواد ملصقات (.csv / .txt) بدون رمز خدش */}
-      {viewMode === "all" && (
+      {/* 0. أداة استيراد مخزون غير مخصص (.csv / .txt) */}
+      {(viewMode === "all" ||
+        (viewMode === "partners" &&
+          (isSuperAdmin || permissions.includes("import_batches")))) && (
       <section className="rounded-3xl border border-white/10 bg-[#10131C] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-black text-white">
             <Upload className="h-4 w-4 text-primary" />
-            <span>استيراد ملف أكواد ملصقات (.csv أو .txt)</span>
+            <span>استيراد ملف أكواد ملصقات إلى المخزن (.csv أو .txt)</span>
           </h3>
           <span className="rounded-full bg-white/5 px-3 py-1 text-[11px] font-bold text-white/70">
-            متاح بالمخزن: {availableStickers.length} ملصق (unactivated)
+            مخزون غير مخصص بالمخزن: {availableStickers.length} ملصق (unactivated)
           </span>
         </div>
 
@@ -413,11 +427,11 @@ export function AdminLifecyclePanel({
           <span dir="ltr" className="font-mono text-white">
             LY-XXXX-XXXX
           </span>{" "}
-          (بدون رمز خدش)، وسيتم إدراجها فوراً في جدول الملصقات بحالة{" "}
+          لحفظها في المخزون بحالة{" "}
           <span dir="ltr" className="font-mono text-emerald-300">
             unactivated
-          </span>
-          .
+          </span>{" "}
+          دون تخصيص فوري حتى يتم توزيعها لاحقاً (ميزة Scratch-PIN ملغاة نهائياً).
         </p>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -640,7 +654,7 @@ export function AdminLifecyclePanel({
                       <span className="text-white/50">الاشتراك: </span>
                       {isPendingCod ? (
                         <span className="font-bold text-amber-300">
-                          يبدأ عند تأكيد التسليم (365 يوماً)
+                          يبدأ عند تأكيد التسليم ({getPackageDurationDays(ord.packageType)} يوماً)
                         </span>
                       ) : isCancelled ? (
                         <span className="text-red-300">ملغى</span>
@@ -887,7 +901,7 @@ export function AdminLifecyclePanel({
         <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
           <CalendarClock className="h-4 w-4 text-white/60" />
           <span className="text-xs text-white/70">
-            إعادة ضبط بداية الاشتراك (365 يوماً من الآن) لطلب:
+            إعادة ضبط بداية الاشتراك (30 يوماً شهري / 365 يوماً سنوي حسب الباقة) لطلب:
           </span>
           <input
             type="text"
@@ -933,10 +947,10 @@ export function AdminLifecyclePanel({
               <UserPlus className="h-3.5 w-3.5 text-primary" />
               <span>إضافة تاجر جديد</span>
             </h4>
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2">
               <input
                 type="text"
-                placeholder="اسم المتجر / التاجر"
+                placeholder="اسم المتجر / التاجر *"
                 value={vendorName}
                 onChange={(e) => setVendorName(e.target.value)}
                 className="h-9 rounded-xl border border-white/15 bg-black/40 px-3 text-xs text-white outline-none focus:border-primary"
@@ -944,15 +958,22 @@ export function AdminLifecyclePanel({
               <input
                 type="tel"
                 dir="ltr"
-                placeholder="091XXXXXXX"
+                placeholder="رقم الهاتف إلزامي (091XXXXXXX) *"
                 value={vendorPhone}
                 onChange={(e) => setVendorPhone(e.target.value)}
                 className="h-9 rounded-xl border border-white/15 bg-black/40 px-3 font-mono text-xs text-white outline-none focus:border-primary"
               />
               <input
                 type="text"
+                placeholder="المدينة (اختياري)"
+                value={vendorCity}
+                onChange={(e) => setVendorCity(e.target.value)}
+                className="h-9 rounded-xl border border-white/15 bg-black/40 px-3 text-xs text-white outline-none focus:border-primary"
+              />
+              <input
+                type="text"
                 dir="ltr"
-                placeholder="PIN (مثال: 4455)"
+                placeholder="PIN الدخول للتاجر (مثال: 4455) *"
                 value={vendorPin}
                 onChange={(e) => setVendorPin(e.target.value)}
                 className="h-9 rounded-xl border border-white/15 bg-black/40 px-3 font-mono text-xs text-white outline-none focus:border-primary"
@@ -967,22 +988,35 @@ export function AdminLifecyclePanel({
                 !vendorPin.trim() ||
                 busyAction === "create_vendor"
               }
-              onClick={() =>
+              onClick={() => {
+                const digits = vendorPhone.replace(/\D/g, "");
+                const validLibyan =
+                  (digits.startsWith("09") && digits.length === 10) ||
+                  (digits.startsWith("2189") && digits.length === 12);
+                if (!validLibyan) {
+                  setMessage({
+                    type: "err",
+                    text: "رقم هاتف المورد إلزامي منذ البداية ويجب أن يكون رقماً ليبياً صحيحاً (مثال: 091XXXXXXX).",
+                  });
+                  return;
+                }
                 runAction(
                   "create_vendor",
                   {
                     action: "create_vendor",
                     name: vendorName.trim(),
                     phone: vendorPhone.trim(),
+                    city: vendorCity.trim() || undefined,
                     pin: vendorPin.trim(),
                   },
                   () => {
                     setVendorName("");
                     setVendorPhone("");
+                    setVendorCity("");
                     setVendorPin("");
                   }
-                )
-              }
+                );
+              }}
               className="rounded-xl"
             >
               إنشاء حساب التاجر
@@ -1068,21 +1102,46 @@ export function AdminLifecyclePanel({
                     صافي المديونية: {debtLyd} د.ل
                   </span>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={busyAction === `settle-${v.id}`}
-                  onClick={() =>
-                    runAction(`settle-${v.id}`, {
-                      action: "settle_vendor_month",
-                      vendorId: v.id,
-                    })
-                  }
-                  className="h-8 w-full rounded-xl border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
-                >
-                  تصفية حساب الشهر وتأكيد التسوية
-                </Button>
+                <div className="flex flex-col gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busyAction === `settle-${v.id}`}
+                    onClick={() =>
+                      runAction(`settle-${v.id}`, {
+                        action: "settle_vendor_month",
+                        vendorId: v.id,
+                      })
+                    }
+                    className="h-8 w-full rounded-xl border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    تصفية حساب الشهر وتأكيد التسوية
+                  </Button>
+                  {isSuperAdmin && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busyAction === `reset-pin-${v.id}`}
+                      onClick={() => {
+                        const newPin = window.prompt(
+                          `أدخل رمز PIN الجديد لحساب التاجر "${v.name}" (للدخول فقط):`
+                        );
+                        if (!newPin || !newPin.trim()) return;
+                        runAction(`reset-pin-${v.id}`, {
+                          action: "reset_vendor_pin",
+                          vendorId: v.id,
+                          newPin: newPin.trim(),
+                        });
+                      }}
+                      className="h-8 w-full rounded-xl border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300 hover:bg-amber-500/20"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>إعادة تعيين PIN التاجر (المالك فقط)</span>
+                    </Button>
+                  )}
+                </div>
               </div>
               );
             })}

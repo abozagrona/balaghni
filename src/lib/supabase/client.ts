@@ -16,6 +16,7 @@ import {
   type BaseTokenPayload,
 } from "@/lib/security-tokens";
 import { registerWhatsappDelivery } from "@/lib/delivery-fallback";
+import { computeImmediateSwitchToYearly } from "@/lib/subscription-rules";
 
 const UNCONFIGURED_SUPABASE_URL = "https://unconfigured.invalid";
 const UNCONFIGURED_SUPABASE_KEY = "unconfigured";
@@ -151,7 +152,7 @@ export interface VehicleTagRecord {
   hasSecuritySetup?: boolean;
   hasPasskey?: boolean;
   activatedAt?: string | null;
-  planType?: "basic" | "nabbihni" | "gift" | null;
+  planType?: "monthly" | "yearly" | "basic" | "nabbihni" | "gift" | null;
   packageType?: string | null;
   activationSource?: string | null;
   subscriptionStartsAt?: string | null;
@@ -453,16 +454,20 @@ function mapRowToRecord(row: StoredTagRow): VehicleTagRecord {
 
   const rawPlan = String(row.plan_type || row.package_type || "").trim().toLowerCase();
   const src = String(row.activation_source || "").trim().toLowerCase();
-  let planType: "basic" | "nabbihni" | "gift" | null =
-    status === "LOCKED" && !rawPlan ? null : "basic";
+  let planType: "monthly" | "yearly" | "basic" | "nabbihni" | "gift" | null =
+    status === "LOCKED" && !rawPlan ? null : "yearly";
   if (rawPlan === "gift" || rawPlan === "gift_promo" || src === "gift_promo") {
     planType = "gift";
+  } else if (rawPlan === "monthly" || rawPlan === "month" || rawPlan === "30d") {
+    planType = "monthly";
+  } else if (rawPlan === "yearly" || rawPlan === "year" || rawPlan === "annual" || rawPlan === "365d") {
+    planType = "yearly";
   } else if (rawPlan === "basic" || rawPlan === "standard") {
     planType = "basic";
   } else if (rawPlan === "nabbihni" || rawPlan === "premium" || rawPlan === "elite") {
     planType = "nabbihni";
   } else if (status !== "LOCKED") {
-    planType = ch === "SMS" ? "gift" : ch === "WHATSAPP" ? "basic" : "nabbihni";
+    planType = ch === "SMS" ? "gift" : ch === "WHATSAPP" ? "basic" : "yearly";
   }
 
   const alertChannel: AlertChannel =
@@ -470,7 +475,7 @@ function mapRowToRecord(row: StoredTagRow): VehicleTagRecord {
       ? "WHATSAPP"
       : planType === "gift"
       ? "SMS"
-      : planType === "nabbihni"
+      : planType === "monthly" || planType === "yearly" || planType === "nabbihni"
       ? "BOTH"
       : ch === "SMS" || ch === "WHATSAPP"
       ? ch
@@ -764,10 +769,10 @@ export async function saveOwnerSecuritySetup(params: {
     existingOwnerPhone && existingOwnerPhone !== "-"
   );
 
-  // منع إعادة ربط أو تعديل إعدادات الأمان لأي ملصق مفعل مسبقاً إلا من قِبل مالكه الفعلي أو المشرف العام
-  if (currentStatus === "ACTIVE" && hasExistingOwner && !params.isSuperAdmin) {
+  // الملكية دائمة ولا تتغير نهائياً
+  if (hasExistingOwner) {
     const callerPhone = String(params.authorizedOwnerPhone || "").trim();
-    if (!callerPhone || callerPhone !== existingOwnerPhone) {
+    if (!params.isSuperAdmin && (!callerPhone || callerPhone !== existingOwnerPhone)) {
       return {
         ok: false,
         error:
@@ -782,7 +787,7 @@ export async function saveOwnerSecuritySetup(params: {
       return {
         ok: false,
         error:
-          "لا يمكن تغيير رقم هاتف المالك لملصق مفعّل مسبقاً إلى مالك آخر إلا عبر المشرف العام.",
+          "لا يمكن تغيير ملكية الحساب أو نقل رقم الهاتف المالك نهائياً.",
       };
     }
   }
@@ -793,7 +798,7 @@ export async function saveOwnerSecuritySetup(params: {
     owner_pin_hash: ownerPinHash,
     emergency_recovery_hash: recoveryKeyHash,
     activated_at: targetRow.activated_at || nowIso,
-    ...(params.ownerPhone && params.ownerPhone.trim()
+    ...(!hasExistingOwner && params.ownerPhone && params.ownerPhone.trim()
       ? { owner_phone: params.ownerPhone.trim() }
       : {}),
     ...(params.vehicleInfo && params.vehicleInfo.trim()
@@ -801,9 +806,6 @@ export async function saveOwnerSecuritySetup(params: {
       : {}),
     ...(params.city && params.city.trim()
       ? { vehicle_city: params.city.trim() }
-      : {}),
-    ...(params.passkeyCredentialId
-      ? { passkey_credential_id: params.passkeyCredentialId }
       : {}),
   };
 
@@ -979,12 +981,16 @@ export async function verifyOwnerLogin(params: {
     };
   }
 
-  // التحقق الصارم من تجزئة رمز المرور (owner_pin_hash)
-  const inputPinHash = hashSha256(params.pin || "");
+  // التحقق الصارم من تجزئة رمز المرور (owner_pin_hash) — يدعم v2:scrypt و SHA-256 القديم عبر timingSafeEqual
+  const cleanPin = String(params.pin || "").trim();
+  if (!cleanPin) {
+    return {
+      ok: false,
+      error: "يرجى إدخال رمز الدخول (PIN) الخاص بك.",
+    };
+  }
   const matchedRow = candidateRows.find(
-    (r) =>
-      r.owner_pin_hash &&
-      r.owner_pin_hash.toLowerCase() === inputPinHash.toLowerCase()
+    (r) => r.owner_pin_hash && verifyAdminPinHash(cleanPin, r.owner_pin_hash).valid
   );
 
   if (!matchedRow) {
@@ -1231,7 +1237,6 @@ export async function savePasskeyCredentialForTag(params: {
     .from("tags")
     .update({
       passkey_credential_id: credentialId,
-      ...(params.ownerPhone ? { owner_phone: params.ownerPhone.trim() } : {}),
     })
     .eq("tag_code", normalizedCode)
     .select("tag_code");
@@ -1255,7 +1260,6 @@ export async function savePasskeyCredentialForTag(params: {
   saveToSyncedStore({
     ...existing,
     passkey_credential_id: credentialId,
-    ...(params.ownerPhone ? { owner_phone: params.ownerPhone.trim() } : {}),
   });
 
   return { ok: true };
@@ -1835,13 +1839,20 @@ export interface AdminAuditLogRecord {
   createdAt: string;
 }
 
-export type AdminPermission =
-  | "manage_reports"
-  | "manage_tags"
-  | "import_batches"
-  | "manage_admins"
-  | "danger_zone"
-  | "can_live_edit";
+export const KNOWN_ADMIN_PERMISSIONS = [
+  "manage_reports",
+  "manage_tags",
+  "import_batches",
+  "manage_admins",
+  "issue_gifts",
+  "activate_subscriptions",
+  "manage_orders",
+  "manage_vendors",
+  "manage_treasury",
+  "can_live_edit",
+] as const;
+
+export type AdminPermission = string;
 
 export interface AdminProfileRecord {
   id: string;
@@ -1943,24 +1954,35 @@ function normalizeAdminPhoneKey(identifier: string): string {
   return clean.toLowerCase() || "unknown";
 }
 
-function parsePermissionsFromDb(raw: unknown): AdminPermission[] {
+export function parsePermissionsFromDb(raw: unknown): AdminPermission[] {
+  const normalizePerm = (perm: string): string => {
+    const clean = perm.trim();
+    return clean === "import_tags" ? "import_batches" : clean;
+  };
   if (Array.isArray(raw)) {
-    return raw.map((x) =>
-      x === "import_tags" ? "import_batches" : (x as AdminPermission)
+    return Array.from(
+      new Set(
+        raw
+          .map((x) => normalizePerm(String(x || "")))
+          .filter((x) => x && x !== "must_change_password")
+      )
     );
   }
   if (raw && typeof raw === "object") {
-    const obj = raw as Record<string, boolean>;
+    const obj = raw as Record<string, unknown>;
     const list: AdminPermission[] = [];
-    if (obj.manage_reports) list.push("manage_reports");
-    if (obj.manage_tags) list.push("manage_tags");
-    if (obj.import_tags || obj.import_batches) list.push("import_batches");
-    if (obj.manage_admins) list.push("manage_admins");
-    if (obj.danger_zone) list.push("danger_zone");
-    if (obj.can_live_edit) list.push("can_live_edit");
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === "must_change_password") continue;
+      if (v === true) {
+        const normalized = normalizePerm(k);
+        if (normalized && !list.includes(normalized)) {
+          list.push(normalized);
+        }
+      }
+    }
     return list;
   }
-  return ["manage_reports", "manage_tags"];
+  return [];
 }
 
 function parseMustChangePasswordFromDb(raw: unknown): boolean {
@@ -1970,20 +1992,22 @@ function parseMustChangePasswordFromDb(raw: unknown): boolean {
   return false;
 }
 
-function serializePermissionsForDb(
+export function serializePermissionsForDb(
   perms: AdminPermission[],
   mustChangePassword = false
 ): Record<string, boolean> {
-  const set = new Set(perms);
-  return {
-    manage_reports: set.has("manage_reports"),
-    manage_tags: set.has("manage_tags"),
-    import_tags: set.has("import_batches"),
-    manage_admins: set.has("manage_admins"),
-    danger_zone: set.has("danger_zone"),
-    can_live_edit: set.has("can_live_edit"),
-    must_change_password: Boolean(mustChangePassword),
-  };
+  const out: Record<string, boolean> = {};
+  for (const rawPerm of perms) {
+    const clean = String(rawPerm || "").trim();
+    if (!clean || clean === "must_change_password") continue;
+    const normalized = clean === "import_tags" ? "import_batches" : clean;
+    out[normalized] = true;
+    if (normalized === "import_batches") {
+      out.import_tags = true;
+    }
+  }
+  out.must_change_password = Boolean(mustChangePassword);
+  return out;
 }
 
 interface RawAdminProfileRow {
@@ -2902,33 +2926,94 @@ export async function verifyAdminActionPermission(
   const mapped = mapAdminProfileRow(profileRow, loadAdminStore());
   const isSuperAdmin = mapped.role === "SUPER_ADMIN";
 
-  // فحص صلاحيات العمليات الخاصة:
-  if (action === "danger_reset" && !isSuperAdmin) {
+  if (isSuperAdmin) {
     return {
-      authorized: false,
+      authorized: true,
       profile: mapped,
-      error: "عملية تصفير النظام مقصورة حصرياً على الأدمن الرئيسي (Super Admin).",
     };
   }
 
-  if (action === "delete_tag" && !isSuperAdmin) {
-    return {
-      authorized: false,
-      profile: mapped,
-      error: "عملية مسح الملصق نهائياً مقصورة حصرياً على الأدمن الرئيسي (Super Admin).",
-    };
-  }
-
+  const normalizedAction = String(action || "").trim();
   if (
-    action &&
-    action.startsWith("team_") &&
-    !isSuperAdmin &&
-    !mapped.permissions.includes("manage_admins")
+    !normalizedAction ||
+    normalizedAction === "status" ||
+    normalizedAction === "refresh_session"
+  ) {
+    return {
+      authorized: true,
+      profile: mapped,
+    };
+  }
+
+  // عمليات حصرية لمالك المنصة (SUPER_ADMIN) فقط
+  if (
+    normalizedAction === "danger_reset" ||
+    normalizedAction === "delete_tag" ||
+    normalizedAction === "wipe_all_old_data" ||
+    normalizedAction === "reset_owner_security" ||
+    normalizedAction === "reset_vendor_pin" ||
+    normalizedAction === "ai_office"
   ) {
     return {
       authorized: false,
       profile: mapped,
-      error: "غير مصرح لك بإدارة فريق المشرفين والصلاحيات. تتطلب صلاحية (manage_admins).",
+      error: "هذه العملية مقصورة حصرياً على مالك المنصة (Super Admin).",
+    };
+  }
+
+  const hasPerm = (perm: string) => mapped.permissions.includes(perm);
+
+  if (normalizedAction.startsWith("team_")) {
+    if (!hasPerm("manage_admins")) {
+      return {
+        authorized: false,
+        profile: mapped,
+        error: "غير مصرح لك بإدارة فريق المشرفين والصلاحيات (manage_admins).",
+      };
+    }
+    return { authorized: true, profile: mapped };
+  }
+
+  const ACTION_PERMISSION_MAP: Record<string, string> = {
+    issue_gifts: "issue_gifts",
+    import_gift_stickers: "issue_gifts",
+    convert_to_gift: "issue_gifts",
+    activate_subscription: "activate_subscriptions",
+    extend_subscription: "activate_subscriptions",
+    switch_to_yearly: "activate_subscriptions",
+    reset_order_subscription_start: "activate_subscriptions",
+    activate_subscriptions: "activate_subscriptions",
+    update_vehicle: "manage_tags",
+    set_status: "manage_tags",
+    factory_reset: "manage_tags",
+    manage_tags: "manage_tags",
+    import_tags: "import_batches",
+    issue_batch: "import_batches",
+    import_stickers: "import_batches",
+    import_batches: "import_batches",
+    create_vendor: "manage_vendors",
+    assign_vendor_stickers: "manage_vendors",
+    settle_vendor_month: "manage_vendors",
+    manage_vendors: "manage_vendors",
+    assign_order_sticker: "manage_orders",
+    confirm_cod_delivery: "manage_orders",
+    cancel_cod_order: "manage_orders",
+    assign_unassigned_paid: "manage_orders",
+    create_corporate_account: "manage_orders",
+    manage_orders: "manage_orders",
+    close_cash_custody: "manage_treasury",
+    sync_cod_to_treasury: "manage_treasury",
+    manage_treasury: "manage_treasury",
+    can_live_edit: "can_live_edit",
+    manage_reports: "manage_reports",
+  };
+
+  const requiredPerm = ACTION_PERMISSION_MAP[normalizedAction] || normalizedAction;
+  if (!hasPerm(requiredPerm)) {
+    return {
+      authorized: false,
+      profile: mapped,
+      error: `غير مصرح لك بتنفيذ هذا الإجراء. الصلاحية المطلوبة: (${requiredPerm}).`,
     };
   }
 
@@ -4158,6 +4243,8 @@ export async function adminManageTagLifecycle(params: {
     | "factory_reset"
     | "reset_owner_security"
     | "extend_subscription"
+    | "activate_subscription"
+    | "switch_to_yearly"
     | "delete_tag";
   tagCode: string;
   adminId?: string | null;
@@ -4168,7 +4255,7 @@ export async function adminManageTagLifecycle(params: {
   ownerName?: string;
   ownerPhone?: string;
   alertChannel?: AlertChannel;
-  planType?: "basic" | "nabbihni" | "gift";
+  planType?: "monthly" | "yearly" | "basic" | "nabbihni" | "gift";
   newOwnerPin?: string;
   extendDays?: number;
 }): Promise<{ ok: boolean; tag?: VehicleTagRecord; error?: string }> {
@@ -4200,7 +4287,27 @@ export async function adminManageTagLifecycle(params: {
   }
 
   if (params.action === "update_vehicle") {
-    const chosenPlan: "basic" | "nabbihni" | "gift" =
+    const existingOwnerPhone = String(targetRow.owner_phone || "").trim();
+    const hasExistingOwner = Boolean(
+      existingOwnerPhone && existingOwnerPhone !== "-"
+    );
+    if (hasExistingOwner && params.ownerPhone !== undefined) {
+      const requestedDigits = String(params.ownerPhone || "")
+        .replace(/[^\d]/g, "")
+        .slice(-9);
+      const existingDigits = existingOwnerPhone.replace(/[^\d]/g, "").slice(-9);
+      if (requestedDigits !== existingDigits) {
+        return {
+          ok: false,
+          error:
+            "لا يمكن تغيير ملكية الحساب أو نقل رقم الهاتف المالك نهائياً.",
+        };
+      }
+    }
+
+    const chosenPlan: "monthly" | "yearly" | "basic" | "nabbihni" | "gift" =
+      params.planType === "monthly" ||
+      params.planType === "yearly" ||
       params.planType === "basic" ||
       params.planType === "nabbihni" ||
       params.planType === "gift"
@@ -4209,7 +4316,7 @@ export async function adminManageTagLifecycle(params: {
         ? "basic"
         : params.alertChannel === "SMS"
         ? "gift"
-        : "nabbihni";
+        : "yearly";
 
     const resolvedChannel: AlertChannel =
       chosenPlan === "basic"
@@ -4233,10 +4340,11 @@ export async function adminManageTagLifecycle(params: {
           ? params.vehicleInfo.trim()
           : targetRow.vehicle_brand,
       city: params.city !== undefined ? params.city.trim() : targetRow.city,
-      owner_phone:
-        params.ownerPhone !== undefined
-          ? params.ownerPhone.trim() || null
-          : targetRow.owner_phone,
+      owner_phone: hasExistingOwner
+        ? targetRow.owner_phone
+        : params.ownerPhone !== undefined
+        ? params.ownerPhone.trim() || null
+        : targetRow.owner_phone,
       alert_channel: resolvedChannel,
       notification_channel: resolvedChannel,
       plan_type: chosenPlan,
@@ -4663,24 +4771,74 @@ export async function adminManageTagLifecycle(params: {
     return { ok: true, tag: mapRowToRecord(updated) };
   }
 
-  if (params.action === "reset_owner_security") {
-    const newPinHash = params.newOwnerPin
-      ? hashSha256(params.newOwnerPin.trim())
+  if (
+    params.action === "activate_subscription" ||
+    params.action === "switch_to_yearly"
+  ) {
+    const isSwitchToYearly = params.action === "switch_to_yearly";
+    const targetPlan: "monthly" | "yearly" =
+      isSwitchToYearly || params.planType !== "monthly" ? "yearly" : "monthly";
+    const nowIso = new Date().toISOString();
+    const switchInfo = isSwitchToYearly
+      ? computeImmediateSwitchToYearly({
+          currentExpiresAt: targetRow.subscription_expires_at,
+          nowIso,
+        })
       : null;
+
+    const startsAt = switchInfo ? switchInfo.startsAt : nowIso;
+    const durationDays = targetPlan === "monthly" ? 30 : 365;
+    const expDate = new Date(startsAt);
+    expDate.setUTCDate(expDate.getUTCDate() + durationDays);
+    const expiresAt = switchInfo ? switchInfo.expiresAt : expDate.toISOString();
+
     const updated: StoredTagRow = {
       ...targetRow,
-      owner_pin_hash: newPinHash,
-      passkey_credential_id: null,
-    };
+      status: "ACTIVE",
+      plan_type: targetPlan,
+      package_type: targetPlan,
+      alert_channel: "BOTH",
+      notification_channel: "BOTH",
+      activated_at: targetRow.activated_at || startsAt,
+      subscription_starts_at: startsAt,
+      subscription_expires_at: expiresAt,
+      last_sub_reminder_stage: null,
+      last_sub_reminder_sent_at: null,
+    } as StoredTagRow;
 
     try {
-      await supabaseAdmin
+      await getLifecycleAdminDb()
         .from("tags")
         .update({
-          owner_pin_hash: newPinHash,
-          passkey_credential_id: null,
+          status: "ACTIVE",
+          plan_type: targetPlan,
+          package_type: targetPlan,
+          notification_channel: "BOTH",
+          subscription_starts_at: startsAt,
+          subscription_expires_at: expiresAt,
+          last_sub_reminder_stage: null,
+          last_sub_reminder_sent_at: null,
         })
         .eq("tag_code", normalizedCode);
+    } catch {
+      // ignore fallback
+    }
+
+    try {
+      await getLifecycleAdminDb()
+        .from("stickers")
+        .upsert(
+          {
+            code: normalizedCode,
+            status: "active",
+            plan_type: targetPlan,
+            package_type: targetPlan,
+            subscription_starts_at: startsAt,
+            subscription_expires_at: expiresAt,
+            updated_at: startsAt,
+          },
+          { onConflict: "code" }
+        );
     } catch {
       // ignore
     }
@@ -4690,10 +4848,81 @@ export async function adminManageTagLifecycle(params: {
     await recordAdminAuditLog({
       adminId: params.adminId,
       adminName: params.adminName,
+      actionType: isSwitchToYearly
+        ? "TAG_SWITCHED_TO_YEARLY"
+        : "TAG_SUBSCRIPTION_ACTIVATED",
+      actionDetails: isSwitchToYearly
+        ? `الانتقال الفوري للاشتراك السنوي (99 د.ل / 365 يوماً) وإنهاء الاشتراك السابق فوراً (الأيام الملغاة: ${switchInfo?.forfeitedRemainingDays || 0})`
+        : `تفعيل اشتراك ${targetPlan === "monthly" ? "شهري (10 د.ل / 30 يوماً)" : "سنوي (99 د.ل / 365 يوماً)"} حتى ${expiresAt.slice(0, 10)}`,
+      tagCode: normalizedCode,
+    });
+
+    return { ok: true, tag: mapRowToRecord(updated) };
+  }
+
+  if (params.action === "reset_owner_security") {
+    const cleanNewPin = String(params.newOwnerPin || "").trim();
+    const newPinHash = cleanNewPin ? hashAdminPinScrypt(cleanNewPin) : null;
+    const ownerPhone = String(targetRow.owner_phone || "").trim();
+    const updated: StoredTagRow = {
+      ...targetRow,
+      ...(newPinHash ? { owner_pin_hash: newPinHash } : {}),
+      passkey_credential_id: null,
+    };
+
+    try {
+      if (newPinHash) {
+        // PIN واحد لكل مستخدم: تحديث PIN عبر كافة ملصقات نفس رقم الهاتف
+        if (ownerPhone && ownerPhone !== "-") {
+          await getLifecycleAdminDb()
+            .from("tags")
+            .update({
+              owner_pin_hash: newPinHash,
+              passkey_credential_id: null,
+            })
+            .eq("owner_phone", ownerPhone);
+        } else {
+          await getLifecycleAdminDb()
+            .from("tags")
+            .update({
+              owner_pin_hash: newPinHash,
+              passkey_credential_id: null,
+            })
+            .eq("tag_code", normalizedCode);
+        }
+      } else {
+        await getLifecycleAdminDb()
+          .from("tags")
+          .update({
+            passkey_credential_id: null,
+          })
+          .eq("tag_code", normalizedCode);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (newPinHash && ownerPhone && ownerPhone !== "-") {
+      const allLocal = loadSyncedStore();
+      for (const row of Object.values(allLocal)) {
+        if (row.owner_phone === ownerPhone) {
+          saveToSyncedStore({
+            ...row,
+            owner_pin_hash: newPinHash,
+            passkey_credential_id: null,
+          });
+        }
+      }
+    }
+    saveToSyncedStore(updated);
+
+    await recordAdminAuditLog({
+      adminId: params.adminId,
+      adminName: params.adminName,
       actionType: "TAG_RESET_OWNER_SECURITY",
-      actionDetails: params.newOwnerPin
-        ? "تعيين رمز PIN جديد للمالك وفك ربط البصمة السابقة"
-        : "فك ربط البصمة وتصفير رمز الـ PIN للمالك",
+      actionDetails: cleanNewPin
+        ? "إعادة تعيين رمز الدخول (PIN) للمستخدم من قِبل المالك وفك ربط البصمة"
+        : "فك ربط البصمة للمستخدم من قِبل المالك",
       tagCode: normalizedCode,
     });
 
@@ -5097,10 +5326,15 @@ export async function adminManageTeamMember(params: {
         .toLowerCase()
         .replace(/\s+/g, "") || normalizedPhone;
 
-    const perms =
-      params.permissions && params.permissions.length > 0
-        ? params.permissions
-        : (["manage_reports", "manage_tags"] as AdminPermission[]);
+    const perms: AdminPermission[] = Array.isArray(params.permissions)
+      ? Array.from(
+          new Set(
+            params.permissions
+              .map((p) => String(p || "").trim())
+              .filter(Boolean)
+          )
+        )
+      : [];
 
     if (hasUnauthorizedPermissions(perms)) {
       return {
@@ -5337,10 +5571,15 @@ export async function adminManageTeamMember(params: {
       };
     }
 
-    const nextPerms =
-      params.permissions && params.permissions.length > 0
-        ? params.permissions
-        : parsePermissionsFromDb(row.permissions);
+    const nextPerms: AdminPermission[] = Array.isArray(params.permissions)
+      ? Array.from(
+          new Set(
+            params.permissions
+              .map((p) => String(p || "").trim())
+              .filter(Boolean)
+          )
+        )
+      : parsePermissionsFromDb(row.permissions);
     const keepMustChange = parseMustChangePasswordFromDb(row.permissions);
     const nextPhone = params.phone
       ? normalizeAdminPhoneKey(params.phone)
